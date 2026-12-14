@@ -8,7 +8,6 @@ import {
   mapGeminiApiError,
   runHandwritingOcr,
   runPracticeExtraction,
-  runSheetMusicOcr,
 } from './lib/geminiService.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -36,19 +35,6 @@ async function startServer(): Promise<void> {
       res.json(data);
     } catch (err: unknown) {
       const mapped = mapGeminiApiError(err, 'Handwriting OCR failed');
-      res.status(mapped.status).json(mapped.body);
-    }
-  });
-
-  app.post('/api/ocr/sheet-music', async (req: Request, res: Response) => {
-    try {
-      await requireFirebaseAuth(req.headers.authorization);
-      const { imageDataUrl } = req.body as { imageDataUrl?: unknown };
-      const { data, provider } = await runSheetMusicOcr(imageDataUrl);
-      res.setHeader('X-Folio-AI-Provider', provider);
-      res.json(data);
-    } catch (err: unknown) {
-      const mapped = mapGeminiApiError(err, 'Sheet music recognition failed');
       res.status(mapped.status).json(mapped.body);
     }
   });

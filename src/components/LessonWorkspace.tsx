@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ExtractedDiagram,
   Lesson,
   LessonPage,
   PageType,
@@ -25,12 +26,13 @@ import type {
   ScoreData,
 } from '../types/folio';
 import type { MetronomeController } from '../hooks/useMetronome';
+import { getSheetImagesFromPage } from '../lib/sheetMusicFormatter';
 import { CombinedNotePage } from './CombinedNotePage';
 import { ScannedNotePage } from './ScannedNotePage';
 import { SheetMusicPage } from './SheetMusicPage';
 import { PracticeModeOverlay } from './PracticeModeOverlay';
 import { LessonPracticeNotesSection } from './LessonPracticeNotesSection';
-import { MergeScoresModal } from './MergeScoresModal';
+import { MergeSheetImagesModal } from './MergeSheetImagesModal';
 
 interface LessonWorkspaceProps {
   lesson: Lesson;
@@ -54,7 +56,9 @@ interface LessonWorkspaceProps {
   onReorderPages: (orderedPages: LessonPage[]) => Promise<void>;
   onMergeScorePages: (params: {
     mergedTitle: string;
-    mergedScoreData: ScoreData;
+    scanImageDataUrl: string;
+    diagrams: ExtractedDiagram[];
+    scoreData: ScoreData;
     sourcePageIds: string[];
     removeSourcePages: boolean;
   }) => Promise<LessonPage | null>;
@@ -274,35 +278,37 @@ export const LessonWorkspace: React.FC<LessonWorkspaceProps> = ({
     () =>
       pages
         .map((p) => (localPage && p.id === localPage.id ? localPage : p))
-        .filter((p) => p.pageType === 'sheet_music' && (p.scoreData.abcNotation.trim() || p.scanImageDataUrl)),
+        .filter((p) => p.pageType === 'sheet_music' && getSheetImagesFromPage(p).length > 0),
     [pages, localPage]
   );
 
-  const digitalSheetMusicPages = useMemo(
-    () => sheetMusicPages.filter((p) => p.scoreData.abcNotation.trim().length > 0),
+  const totalPracticeSheets = useMemo(
+    () => sheetMusicPages.reduce((sum, p) => sum + getSheetImagesFromPage(p).length, 0),
     [sheetMusicPages]
   );
 
   /**
-   * Flushes any pending edits and opens the Merge Scores modal for multi-page sheet music.
+   * Flushes any pending edits and opens the Merge Sheet Music Pages modal.
    */
   const handleOpenMergeScores = async () => {
     if (isDirty) {
       try {
         await flushSave();
       } catch (err) {
-        console.error('Failed to flush edits before merging scores:', err);
+        console.error('Failed to flush edits before merging sheet music pages:', err);
       }
     }
     setMergeModalOpen(true);
   };
 
   /**
-   * Persists the merged continuous sheet music page and navigates directly to it.
+   * Persists the merged multi-sheet music page and navigates directly to it.
    */
   const handleConfirmMergeScores = async (params: {
     mergedTitle: string;
-    mergedScoreData: ScoreData;
+    scanImageDataUrl: string;
+    diagrams: ExtractedDiagram[];
+    scoreData: ScoreData;
     sourcePageIds: string[];
     removeSourcePages: boolean;
   }) => {
@@ -492,10 +498,6 @@ export const LessonWorkspace: React.FC<LessonWorkspaceProps> = ({
   };
 
   const activeIndex = displayedPages.findIndex((p) => p.id === activePageId);
-  const practiceInitialIndex = useMemo(() => {
-    const idx = sheetMusicPages.findIndex((p) => p.id === activePageId);
-    return idx >= 0 ? idx : 0;
-  }, [sheetMusicPages, activePageId]);
 
   return (
     <main className="max-w-6xl mx-auto px-4 sm:px-8 pt-6 pb-20 space-y-6">
@@ -601,19 +603,19 @@ export const LessonWorkspace: React.FC<LessonWorkspaceProps> = ({
             >
               <Maximize2 className="w-4 h-4" />
               <span>
-                Practice {sheetMusicPages.length > 1 ? `(${sheetMusicPages.length} Scores)` : 'Score'}
+                Practice {totalPracticeSheets > 1 ? `(${totalPracticeSheets} Sheets)` : 'Sheet'}
               </span>
             </button>
           )}
 
-          {digitalSheetMusicPages.length >= 2 && (
+          {sheetMusicPages.length >= 2 && (
             <button
               type="button"
               onClick={() => void handleOpenMergeScores()}
               className="min-h-[44px] px-3.5 rounded-xl border border-[#DED9CE] bg-[#FDFCF9] text-sm font-medium text-[#101E38] hover:bg-[#ECE9E0] inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
               <Layers className="w-4 h-4 text-[#9B6B2F]" />
-              <span>Merge Scores</span>
+              <span>Merge Sheets</span>
             </button>
           )}
 
@@ -679,9 +681,9 @@ export const LessonWorkspace: React.FC<LessonWorkspaceProps> = ({
                   >
                     <FileMusic className="w-4 h-4 text-[#9B6B2F] shrink-0" />
                     <div>
-                      <p className="text-sm font-medium text-[#101E38]">Scan Sheet Music</p>
+                      <p className="text-sm font-medium text-[#101E38]">Sheet Music Photo</p>
                       <p className="text-xs text-[#4E5B73]">
-                        Editable digital score &amp; practice view
+                        Crop, straighten &amp; format music for reading
                       </p>
                     </div>
                   </button>
@@ -879,7 +881,7 @@ export const LessonWorkspace: React.FC<LessonWorkspaceProps> = ({
               page={localPage}
               onChange={handlePagePatch}
               metronome={metronome}
-              canMergeScores={digitalSheetMusicPages.length >= 2}
+              canMergeScores={sheetMusicPages.length >= 2}
               onOpenMergeScores={() => void handleOpenMergeScores()}
               onEnterPracticeMode={async () => {
                 if (isDirty) await flushSave();
@@ -891,9 +893,9 @@ export const LessonWorkspace: React.FC<LessonWorkspaceProps> = ({
       ) : null}
 
       {/* Merge Multiple Sheet Music Pages Modal */}
-      {mergeModalOpen && digitalSheetMusicPages.length >= 2 && (
-        <MergeScoresModal
-          scorePages={digitalSheetMusicPages}
+      {mergeModalOpen && sheetMusicPages.length >= 2 && (
+        <MergeSheetImagesModal
+          sheetPages={sheetMusicPages}
           onClose={() => setMergeModalOpen(false)}
           onConfirmMerge={handleConfirmMergeScores}
         />
@@ -904,7 +906,7 @@ export const LessonWorkspace: React.FC<LessonWorkspaceProps> = ({
         <PracticeModeOverlay
           lessonTitle={lesson.title}
           pages={sheetMusicPages}
-          initialIndex={practiceInitialIndex}
+          initialPageId={activePageId}
           metronome={metronome}
           onClose={() => setPracticeOpen(false)}
         />

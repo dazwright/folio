@@ -1,10 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ChevronLeft,
   ChevronRight,
-  Eye,
-  FileMusic,
+  Maximize2,
+  Minimize2,
   Minus,
   Moon,
   Plus,
@@ -15,64 +15,96 @@ import {
 } from 'lucide-react';
 import type { LessonPage } from '../types/folio';
 import type { MetronomeController } from '../hooks/useMetronome';
-import { EngravedScoreView } from './EngravedScoreView';
+import { getSheetImagesFromPage } from '../lib/sheetMusicFormatter';
 
 interface PracticeModeOverlayProps {
   lessonTitle: string;
   pages: LessonPage[];
-  initialIndex: number;
+  initialPageId?: string;
   metronome: MetronomeController;
   onClose: () => void;
 }
 
+interface PracticeSlide {
+  key: string;
+  pageId: string;
+  title: string;
+  sheetMeta: string;
+  imageDataUrl: string;
+  tempo: number;
+  timeSignature: string;
+  practiceNotes: string;
+}
+
 /**
- * Full-screen iPad music-stand practice viewer supporting effortless left/right swipe page turns,
- * left/right edge tap zones, Bluetooth pedal / arrow keys, synchronized metronome & score playback,
- * engraved vs. original scan toggling, and low-glare dark stand mode.
+ * Full-screen iPad music-stand practice viewer for formatted sheet music photos.
+ * Expands merged multi-sheet pages into seamless swipeable slides and supports edge tap zones,
+ * Bluetooth pedal / arrow keys, fit-to-page vs fit-to-width zoom, dark stand mode, and metronome.
  */
 export const PracticeModeOverlay: React.FC<PracticeModeOverlayProps> = ({
   lessonTitle,
   pages,
-  initialIndex,
+  initialPageId,
   metronome,
   onClose,
 }) => {
   const overlayRef = useRef<HTMLDivElement>(null);
   const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
 
+  const slides = useMemo<PracticeSlide[]>(() => {
+    const result: PracticeSlide[] = [];
+    for (const page of pages) {
+      const pageSheets = getSheetImagesFromPage(page);
+      const baseTitle = page.scoreData.title || page.title;
+      pageSheets.forEach((sheet, sheetIdx) => {
+        result.push({
+          key: `${page.id}_${sheet.id}_${sheetIdx}`,
+          pageId: page.id,
+          title: baseTitle,
+          sheetMeta:
+            pageSheets.length > 1 ? `Sheet ${sheetIdx + 1} of ${pageSheets.length}` : '',
+          imageDataUrl: sheet.imageDataUrl,
+          tempo: page.scoreData.tempo || 96,
+          timeSignature: page.scoreData.timeSignature || '4/4',
+          practiceNotes: page.scoreData.practiceNotes || '',
+        });
+      });
+    }
+    return result;
+  }, [pages]);
+
+  const initialSlideIndex = useMemo(() => {
+    if (!initialPageId) return 0;
+    const found = slides.findIndex((s) => s.pageId === initialPageId);
+    return found >= 0 ? found : 0;
+  }, [slides, initialPageId]);
+
   const [currentIndex, setCurrentIndex] = useState(
-    Math.min(Math.max(0, initialIndex), Math.max(0, pages.length - 1))
+    Math.min(Math.max(0, initialSlideIndex), Math.max(0, slides.length - 1))
   );
   const [direction, setDirection] = useState<1 | -1>(1);
   const [dragOffsetX, setDragOffsetX] = useState(0);
   const [showHud, setShowHud] = useState(true);
   const [nightMode, setNightMode] = useState(false);
-  const [displaySource, setDisplaySource] = useState<'engraved' | 'scan'>('engraved');
+  const [fitMode, setFitMode] = useState<'page' | 'width'>('page');
 
-  const currentPage = pages[currentIndex];
+  const currentSlide = slides[currentIndex];
   const lastSyncedPageIdRef = useRef<string | null>(null);
 
-  // Sync shared metronome tempo and time signature when swiping to a different score page
+  // Sync shared metronome tempo and time signature when swiping to a slide from a different page
   useEffect(() => {
-    if (currentPage) {
-      const scoreTitle = currentPage.scoreData.title || currentPage.title;
-      const isInitialEntrySameScore =
-        lastSyncedPageIdRef.current === null && metronome.syncedScoreTitle === scoreTitle;
-      if (!isInitialEntrySameScore && lastSyncedPageIdRef.current !== currentPage.id) {
-        metronome.syncToScore(
-          currentPage.scoreData.tempo || 96,
-          currentPage.scoreData.timeSignature || '4/4',
-          scoreTitle
-        );
-      }
-      lastSyncedPageIdRef.current = currentPage.id;
+    if (!currentSlide) return;
+    const isInitialEntrySameScore =
+      lastSyncedPageIdRef.current === null && metronome.syncedScoreTitle === currentSlide.title;
+    if (!isInitialEntrySameScore && lastSyncedPageIdRef.current !== currentSlide.pageId) {
+      metronome.syncToScore(
+        currentSlide.tempo,
+        currentSlide.timeSignature,
+        currentSlide.title
+      );
     }
-    if (currentPage && !currentPage.scoreData.abcNotation.trim() && currentPage.scanImageDataUrl) {
-      setDisplaySource('scan');
-    } else {
-      setDisplaySource('engraved');
-    }
-  }, [currentIndex, currentPage, metronome.syncedScoreTitle, metronome.syncToScore]);
+    lastSyncedPageIdRef.current = currentSlide.pageId;
+  }, [currentIndex, currentSlide, metronome.syncedScoreTitle, metronome.syncToScore]);
 
   // Attempt native browser Fullscreen API cleanly on mount (graceful fallback on iPad Safari)
   useEffect(() => {
@@ -90,17 +122,17 @@ export const PracticeModeOverlay: React.FC<PracticeModeOverlayProps> = ({
   }, []);
 
   /**
-   * Advances to the next sheet music page if available.
+   * Advances to the next sheet music slide if available.
    */
   const goNext = useCallback(() => {
     setCurrentIndex((idx) => {
-      if (idx < pages.length - 1) {
+      if (idx < slides.length - 1) {
         setDirection(1);
         return idx + 1;
       }
       return idx;
     });
-  }, [pages.length]);
+  }, [slides.length]);
 
   /**
    * Returns to the previous sheet music page if available.
@@ -142,7 +174,7 @@ export const PracticeModeOverlay: React.FC<PracticeModeOverlayProps> = ({
   };
 
   /**
-   * Follows horizontal swipe motion while preserving vertical scrolling for tall scores.
+   * Follows horizontal swipe motion while preserving vertical scrolling for zoomed sheets.
    */
   const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
     if (!swipeStartRef.current || e.touches.length !== 1) return;
@@ -173,10 +205,7 @@ export const PracticeModeOverlay: React.FC<PracticeModeOverlayProps> = ({
     }
   };
 
-  if (!currentPage) return null;
-
-  const canShowOriginalScan = Boolean(currentPage.scanImageDataUrl);
-  const canShowEngraved = Boolean(currentPage.scoreData.abcNotation.trim());
+  if (!currentSlide) return null;
 
   return (
     <div
@@ -213,10 +242,12 @@ export const PracticeModeOverlay: React.FC<PracticeModeOverlayProps> = ({
             </button>
             <div className="min-w-0">
               <p className="font-serif text-base sm:text-lg font-semibold truncate">
-                {currentPage.scoreData.title || currentPage.title}
+                {currentSlide.title}
               </p>
               <p className={`text-xs truncate ${nightMode ? 'text-white/60' : 'text-[#4E5B73]'}`}>
-                {lessonTitle} · Page {currentIndex + 1} of {pages.length}
+                {lessonTitle}
+                {currentSlide.sheetMeta ? ` · ${currentSlide.sheetMeta}` : ''} · Slide{' '}
+                {currentIndex + 1} of {slides.length}
               </p>
             </div>
           </div>
@@ -288,43 +319,29 @@ export const PracticeModeOverlay: React.FC<PracticeModeOverlayProps> = ({
               </button>
             </div>
 
-            {/* Engraved vs Original Scan Toggle */}
-            {canShowEngraved && canShowOriginalScan && (
-              <div
-                className={`inline-flex items-center p-0.5 rounded-xl ${
-                  nightMode ? 'bg-white/10' : 'bg-[#ECE9E0]'
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => setDisplaySource('engraved')}
-                  className={`min-h-[38px] px-3 rounded-lg text-xs font-medium inline-flex items-center gap-1 cursor-pointer ${
-                    displaySource === 'engraved'
-                      ? nightMode
-                        ? 'bg-white text-[#101E38]'
-                        : 'bg-[#FDFCF9] text-[#101E38]'
-                      : ''
-                  }`}
-                >
-                  <FileMusic className="w-3.5 h-3.5" />
-                  <span>Digital</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDisplaySource('scan')}
-                  className={`min-h-[38px] px-3 rounded-lg text-xs font-medium inline-flex items-center gap-1 cursor-pointer ${
-                    displaySource === 'scan'
-                      ? nightMode
-                        ? 'bg-white text-[#101E38]'
-                        : 'bg-[#FDFCF9] text-[#101E38]'
-                      : ''
-                  }`}
-                >
-                  <Eye className="w-3.5 h-3.5" />
-                  <span>Scan</span>
-                </button>
-              </div>
-            )}
+            {/* Fit Page vs Fit Width Reading Toggle */}
+            <button
+              type="button"
+              onClick={() => setFitMode((m) => (m === 'page' ? 'width' : 'page'))}
+              title={fitMode === 'page' ? 'Switch to full width scrolling' : 'Fit whole page on screen'}
+              className={`min-h-[44px] px-3 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                nightMode
+                  ? 'border-white/15 bg-white/10 text-[#F7F6F2] hover:bg-white/20'
+                  : 'border-[#DED9CE] bg-[#F7F6F2] text-[#101E38] hover:bg-[#ECE9E0]'
+              }`}
+            >
+              {fitMode === 'page' ? (
+                <>
+                  <Maximize2 className="w-3.5 h-3.5" />
+                  <span>Fill Width</span>
+                </>
+              ) : (
+                <>
+                  <Minimize2 className="w-3.5 h-3.5" />
+                  <span>Fit Page</span>
+                </>
+              )}
+            </button>
 
             {/* Stand Lighting Toggle */}
             <button
@@ -343,19 +360,21 @@ export const PracticeModeOverlay: React.FC<PracticeModeOverlayProps> = ({
         </div>
       </div>
 
-      {/* Main Full-Screen Swipeable Score Canvas */}
+      {/* Main Full-Screen Swipeable Sheet Music Canvas */}
       <div
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
-        className="relative flex-1 overflow-y-auto flex items-start justify-center pt-20 pb-24 px-4 sm:px-14"
+        className={`relative flex-1 overflow-y-auto flex justify-center px-3 sm:px-14 transition-all duration-200 ${
+          showHud ? 'pt-20 pb-24' : 'pt-4 pb-4'
+        } ${fitMode === 'page' ? 'items-center' : 'items-start'}`}
       >
         {/* Invisible Edge Tap Zones for Instant Music-Stand Page Turns */}
-        {pages.length > 1 && (
+        {slides.length > 1 && (
           <>
             <button
               type="button"
-              aria-label="Previous score page"
+              aria-label="Previous sheet music page"
               disabled={currentIndex === 0}
               onClick={goPrev}
               className="fixed left-0 top-20 bottom-20 w-[13%] sm:w-[9%] z-20 flex items-center justify-start pl-2 sm:pl-4 opacity-0 hover:opacity-100 focus:opacity-100 disabled:pointer-events-none transition-opacity cursor-pointer"
@@ -371,8 +390,8 @@ export const PracticeModeOverlay: React.FC<PracticeModeOverlayProps> = ({
 
             <button
               type="button"
-              aria-label="Next score page"
-              disabled={currentIndex === pages.length - 1}
+              aria-label="Next sheet music page"
+              disabled={currentIndex === slides.length - 1}
               onClick={goNext}
               className="fixed right-0 top-20 bottom-20 w-[13%] sm:w-[9%] z-20 flex items-center justify-end pr-2 sm:pr-4 opacity-0 hover:opacity-100 focus:opacity-100 disabled:pointer-events-none transition-opacity cursor-pointer"
             >
@@ -398,41 +417,33 @@ export const PracticeModeOverlay: React.FC<PracticeModeOverlayProps> = ({
         >
           <AnimatePresence mode="wait" initial={false}>
             <motion.div
-              key={currentPage.id}
+              key={currentSlide.key}
               initial={{ opacity: 0, x: direction * 48 }}
               animate={{ opacity: 1, x: 0 }}
               exit={{ opacity: 0, x: direction * -48 }}
               transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
               className="space-y-4"
             >
-              {displaySource === 'scan' && canShowOriginalScan ? (
-                <img
-                  src={currentPage.scanImageDataUrl}
-                  alt={currentPage.title}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-auto max-h-[84vh] object-contain mx-auto rounded-lg"
-                />
-              ) : (
-                <div className="py-2">
-                  <EngravedScoreView
-                    abcNotation={currentPage.scoreData.abcNotation}
-                    transpose={currentPage.scoreData.transpose}
-                    tempo={currentPage.scoreData.tempo}
-                    timeSignature={currentPage.scoreData.timeSignature}
-                    metronome={metronome}
-                    darkMode={nightMode}
-                    showPlaybackButton={showHud}
-                  />
-                </div>
-              )}
+              <img
+                src={currentSlide.imageDataUrl}
+                alt={`${currentSlide.title}${currentSlide.sheetMeta ? ` — ${currentSlide.sheetMeta}` : ''}`}
+                referrerPolicy="no-referrer"
+                className={`mx-auto rounded-lg object-contain transition-all duration-200 ${
+                  fitMode === 'page'
+                    ? showHud
+                      ? 'max-h-[78vh] w-auto max-w-full'
+                      : 'max-h-[94vh] w-auto max-w-full'
+                    : 'w-full h-auto'
+                } ${nightMode ? 'folio-sheet-night' : 'shadow-sm'}`}
+              />
 
-              {currentPage.scoreData.practiceNotes && (
+              {currentSlide.practiceNotes && (
                 <p
                   className={`text-xs sm:text-sm text-center max-w-2xl mx-auto pt-2 ${
                     nightMode ? 'text-white/65' : 'text-[#4E5B73]'
                   }`}
                 >
-                  {currentPage.scoreData.practiceNotes}
+                  {currentSlide.practiceNotes}
                 </p>
               )}
             </motion.div>
@@ -467,11 +478,11 @@ export const PracticeModeOverlay: React.FC<PracticeModeOverlayProps> = ({
 
           <div className="flex flex-col items-center gap-1.5">
             <div className="flex items-center gap-2">
-              {pages.map((p, idx) => (
+              {slides.map((slide, idx) => (
                 <button
-                  key={p.id}
+                  key={slide.key}
                   type="button"
-                  aria-label={`Go to score page ${idx + 1}`}
+                  aria-label={`Go to sheet ${idx + 1}`}
                   onClick={() => {
                     setDirection(idx >= currentIndex ? 1 : -1);
                     setCurrentIndex(idx);
@@ -493,7 +504,7 @@ export const PracticeModeOverlay: React.FC<PracticeModeOverlayProps> = ({
 
           <button
             type="button"
-            disabled={currentIndex === pages.length - 1}
+            disabled={currentIndex === slides.length - 1}
             onClick={goNext}
             className={`min-h-[44px] px-4 rounded-xl inline-flex items-center gap-1.5 text-sm font-medium disabled:opacity-35 cursor-pointer ${
               nightMode ? 'bg-white/10 hover:bg-white/20' : 'bg-[#ECE9E0] hover:bg-[#DED9CE]'

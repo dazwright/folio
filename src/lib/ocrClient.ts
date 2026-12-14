@@ -14,19 +14,6 @@ export interface HandwritingOcrResult {
 }
 
 /**
- * Response contract returned by the server-side Optical Music Recognition (OMR) endpoint.
- */
-export interface SheetMusicOcrResult {
-  title: string;
-  composer: string;
-  keySignature: string;
-  timeSignature: string;
-  tempo: number;
-  abcNotation: string;
-  practiceNotes: string;
-}
-
-/**
  * Sends an authenticated JSON POST request to a Folio server OCR endpoint with the signed-in
  * user's Firebase ID token, automatically retrying once with a refreshed token on HTTP 401.
  */
@@ -82,15 +69,6 @@ export interface PracticeExtractionResult {
     text: string;
     targetBpm: number;
   }[];
-}
-
-/**
- * Scans a sheet music image via server-side OMR and converts it into editable ABC notation and metadata.
- */
-export function recognizeSheetMusicScore(imageDataUrl: string): Promise<SheetMusicOcrResult> {
-  return postRecognitionRequest<SheetMusicOcrResult>('/api/ocr/sheet-music', {
-    imageDataUrl,
-  });
 }
 
 /**

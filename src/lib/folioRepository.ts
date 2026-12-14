@@ -14,6 +14,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
+import { generateSampleSheetMusicDataUrl } from './sheetMusicFormatter';
 import {
   createEmptyScoreData,
   type ExtractedDiagram,
@@ -657,6 +658,7 @@ export async function createSampleMusicLesson(
 
   const scorePage1 = await addPageToLesson(uid, lesson.id, 2, 'sheet_music', {
     title: 'Minuet in G Major — Page 1 (Section A)',
+    scanImageDataUrl: generateSampleSheetMusicDataUrl(1),
     scoreData: {
       title: 'Minuet in G Major (BWV Anh. 114) — Part I',
       composer: 'Christian Petzold / Notebook for Anna Magdalena Bach',
@@ -665,28 +667,13 @@ export async function createSampleMusicLesson(
       tempo: 112,
       transpose: 0,
       practiceNotes: 'Observe crisp eighth-note articulation in measure 1; slight lift before the repeat.',
-      abcNotation: `X:1
-T:Minuet in G Major (Part I)
-C:C. Petzold (BWV Anh. 114)
-M:3/4
-L:1/8
-Q:1/4=112
-K:G
-V:1 clef=treble
-!mf! d2 GA Bc | d2 G2 G2 | e2 cd ef | g2 G2 G2 |
-c2 dc BA | B2 cB AG | F2 GA BG | A6 |
-d2 GA Bc | d2 G2 G2 | e2 cd ef | g2 G2 G2 |
-c2 dc BA | B2 cB AG | A2 BA GF | G6 :|
-V:2 clef=bass
-[G,4B,4D4] A,2 | B,6 | C6 | B,6 |
-A,6 | G,6 | D,2 B,,2 G,,2 | D,2 D,,2 C,2 |
-B,,4 A,,2 | G,,2 B,,2 G,,2 | C,6 | B,,2 C,2 B,,2 |
-A,,4 F,,2 | G,,4 B,,2 | C,2 D,2 D,,2 | G,,4 G,2 :|`,
+      abcNotation: '',
     },
   });
 
   const scorePage2 = await addPageToLesson(uid, lesson.id, 3, 'sheet_music', {
     title: 'Minuet in G Major — Page 2 (Section B)',
+    scanImageDataUrl: generateSampleSheetMusicDataUrl(2),
     scoreData: {
       title: 'Minuet in G Major (BWV Anh. 114) — Part II',
       composer: 'Christian Petzold / Notebook for Anna Magdalena Bach',
@@ -695,23 +682,7 @@ A,,4 F,,2 | G,,4 B,,2 | C,2 D,2 D,,2 | G,,4 G,2 :|`,
       tempo: 112,
       transpose: 0,
       practiceNotes: 'Bring out the descending scale motif in bars 17–20; gentle ritardando on the final cadence.',
-      abcNotation: `X:1
-T:Minuet in G Major (Part II)
-C:C. Petzold (BWV Anh. 114)
-M:3/4
-L:1/8
-Q:1/4=112
-K:G
-V:1 clef=treble
-!f! b2 ga bg | a2 de fd | g2 ef gd | ^c2 Bc A2 |
-AB ^cd ef | g2 f2 e2 | f2 A2 ^c2 | d6 |
-!p! d2 GF G2 | e2 GF G2 | d2 c2 B2 | AG FG A2 |
-DE FG AB | c2 B2 A2 | Bd G2 F2 | G6 :|
-V:2 clef=bass
-G,6 | F,6 | E,2 G,2 E,2 | A,4 G,2 |
-F,4 D,2 | E,2 D,2 ^C,2 | D,2 F,2 A,2 | D,2 C,2 B,,2 |
-B,,4 G,,2 | C,4 E,2 | B,,2 A,,2 G,,2 | D,4 C,2 |
-B,,6 | A,,2 G,,2 F,,2 | G,,2 D,2 D,,2 | G,,6 :|`,
+      abcNotation: '',
     },
   });
 

@@ -7,7 +7,7 @@ import {
 } from './mistralService.js';
 
 export type AiProvider = 'gemini' | 'mistral';
-export type AiTask = 'handwriting' | 'sheet_music' | 'practice';
+export type AiTask = 'handwriting' | 'practice';
 
 export interface AiTaskResult<T> {
   data: T;
@@ -41,7 +41,6 @@ function normalizeProvider(raw: string | undefined): AiProvider | null {
 export function resolveAiProvider(task: AiTask): AiProvider {
   const taskEnvKey: Record<AiTask, string> = {
     handwriting: 'HANDWRITING_PROVIDER',
-    sheet_music: 'SHEET_MUSIC_PROVIDER',
     practice: 'PRACTICE_PROVIDER',
   };
 
@@ -71,16 +70,6 @@ export interface HandwritingOcrResponse {
   suggestedTitle: string;
   transcribedText: string;
   diagrams: { label: string; description: string; box_2d: number[] }[];
-}
-
-export interface SheetMusicOcrResponse {
-  title: string;
-  composer: string;
-  keySignature: string;
-  timeSignature: string;
-  tempo: number;
-  abcNotation: string;
-  practiceNotes: string;
 }
 
 export interface PracticeExtractionResponse {
@@ -333,77 +322,6 @@ const handwritingMistralSchema: MistralJsonSchemaSpec = {
   },
 };
 
-const sheetMusicResponseSchema: Schema = {
-  type: Type.OBJECT,
-  properties: {
-    title: {
-      type: Type.STRING,
-      description: 'Title of the musical piece or exercise.',
-    },
-    composer: {
-      type: Type.STRING,
-      description: 'Composer or arranger name if visible, otherwise empty string.',
-    },
-    keySignature: {
-      type: Type.STRING,
-      description: 'ABC key signature token such as C, G, D, F, Bb, Am, Em, Dm.',
-    },
-    timeSignature: {
-      type: Type.STRING,
-      description: 'Time signature such as 4/4, 3/4, 6/8, 2/4.',
-    },
-    tempo: {
-      type: Type.INTEGER,
-      description: 'Estimated tempo in BPM (between 40 and 220). Default to 96 if markings are absent.',
-    },
-    abcNotation: {
-      type: Type.STRING,
-      description:
-        'Complete, syntactically valid ABC notation (version 2.1) including X:1, T:, C:, M:, L:, Q:, K: headers and all measures with accurate pitches, rhythms, barlines, ties, chords, and dynamics.',
-    },
-    practiceNotes: {
-      type: Type.STRING,
-      description:
-        'Brief summary of visible articulations, fingerings, dynamics, or rehearsal markings from the scanned score.',
-    },
-  },
-  required: [
-    'title',
-    'composer',
-    'keySignature',
-    'timeSignature',
-    'tempo',
-    'abcNotation',
-    'practiceNotes',
-  ],
-};
-
-const sheetMusicMistralSchema: MistralJsonSchemaSpec = {
-  name: 'sheet_music_ocr_result',
-  schema: {
-    type: 'object',
-    properties: {
-      title: { type: 'string' },
-      composer: { type: 'string' },
-      keySignature: { type: 'string' },
-      timeSignature: { type: 'string' },
-      tempo: { type: 'integer' },
-      abcNotation: { type: 'string' },
-      practiceNotes: { type: 'string' },
-    },
-    required: [
-      'title',
-      'composer',
-      'keySignature',
-      'timeSignature',
-      'tempo',
-      'abcNotation',
-      'practiceNotes',
-    ],
-    additionalProperties: false,
-  },
-};
-
 const practiceExtractionSchema: Schema = {
   type: Type.OBJECT,
   properties: {
@@ -499,46 +417,6 @@ export async function runHandwritingOcr(
         systemInstruction,
         userPrompt,
         handwritingResponseSchema
-      )
-  );
-}
-
-export async function runSheetMusicOcr(
-  imageDataUrl: unknown
-): Promise<AiTaskResult<SheetMusicOcrResponse>> {
-  const parsedImage = parseImageDataUrl(imageDataUrl);
-  if (!parsedImage) {
-    throw new ServiceError(400, 'Please provide a valid sheet music image (PNG, JPEG, or WebP).');
-  }
-
-  const systemInstruction = [
-    'You are an expert Optical Music Recognition (OMR) engraver and music theorist.',
-    'Inspect the scanned sheet music image carefully and transcribe the musical score into clean, syntactically valid ABC notation (standard 2.1) compatible with abcjs.',
-    'Always include headers X:1, T:<Title>, M:<Meter>, L:1/8, Q:1/4=<Tempo>, K:<Key>.',
-    'Use proper ABC pitch octaves (C, D, E, F, G, A, B, for bass; C D E F G A B for middle octave; c d e f g a b for upper octave; c\' d\' for higher), chords in square brackets like [CEG], barlines | and final double bar |].',
-    'If there are two hands (grand staff / piano), encode two voices using V:1 clef=treble and V:2 clef=bass.',
-    'Include visible dynamics (!p!, !mf!, !f!), slurs (...), and chord symbols in quotes ("Cmaj7") when present.',
-    'Ensure every measure has syntactically clean ABC tokens so abcjs engraves it without errors.',
-  ].join(' ');
-
-  const userPrompt =
-    'Transcribe this scanned sheet music page into editable ABC notation along with title, composer, key signature, time signature, tempo, and brief practice notes.';
-
-  return runWithConfiguredProvider<SheetMusicOcrResponse>(
-    'sheet_music',
-    () =>
-      callMistralVisionJson<SheetMusicOcrResponse>(
-        parsedImage,
-        systemInstruction,
-        userPrompt,
-        sheetMusicMistralSchema
-      ),
-    () =>
-      callGeminiVisionJson<SheetMusicOcrResponse>(
-        parsedImage,
-        systemInstruction,
-        userPrompt,
-        sheetMusicResponseSchema
       )
   );
 }

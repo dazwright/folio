@@ -9,36 +9,42 @@ import {
   Loader2,
   X,
 } from 'lucide-react';
-import type { LessonPage, ScoreData } from '../types/folio';
-import { mergeScorePages, suggestMergedScoreTitle } from '../lib/scoreMerge';
-import { EngravedScoreView } from './EngravedScoreView';
+import type { ExtractedDiagram, LessonPage, ScoreData } from '../types/folio';
+import {
+  getSheetImagesFromPage,
+  MAX_SHEETS_PER_PAGE,
+  mergeSheetMusicPagesPayload,
+  suggestMergedSheetTitle,
+} from '../lib/sheetMusicFormatter';
 
-interface MergeScoresModalProps {
-  scorePages: LessonPage[];
+interface MergeSheetImagesModalProps {
+  sheetPages: LessonPage[];
   onClose: () => void;
   onConfirmMerge: (params: {
     mergedTitle: string;
-    mergedScoreData: ScoreData;
+    scanImageDataUrl: string;
+    diagrams: ExtractedDiagram[];
+    scoreData: ScoreData;
     sourcePageIds: string[];
     removeSourcePages: boolean;
   }) => Promise<void>;
 }
 
 /**
- * Interactive modal for selecting, ordering, previewing, and merging multiple sheet music pages
- * in a lesson into one continuous digital score for uninterrupted playback and export.
+ * Interactive modal for selecting, ordering, previewing, and merging multiple formatted sheet music
+ * pages in a lesson into one continuous multi-sheet page for unified reading and practice.
  */
-export const MergeScoresModal: React.FC<MergeScoresModalProps> = ({
-  scorePages,
+export const MergeSheetImagesModal: React.FC<MergeSheetImagesModalProps> = ({
+  sheetPages,
   onClose,
   onConfirmMerge,
 }) => {
-  const [orderedIds, setOrderedIds] = useState<string[]>(() => scorePages.map((p) => p.id));
+  const [orderedIds, setOrderedIds] = useState<string[]>(() => sheetPages.map((p) => p.id));
   const [selectedIds, setSelectedIds] = useState<Set<string>>(
-    () => new Set(scorePages.map((p) => p.id))
+    () => new Set(sheetPages.map((p) => p.id))
   );
   const [mergedTitle, setMergedTitle] = useState<string>(() =>
-    suggestMergedScoreTitle(scorePages)
+    suggestMergedSheetTitle(sheetPages)
   );
   const [removeSourcePages, setRemoveSourcePages] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
@@ -46,8 +52,8 @@ export const MergeScoresModal: React.FC<MergeScoresModalProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const pageMap = useMemo(
-    () => new Map(scorePages.map((page) => [page.id, page])),
-    [scorePages]
+    () => new Map(sheetPages.map((page) => [page.id, page])),
+    [sheetPages]
   );
 
   const orderedPages = useMemo(
@@ -63,16 +69,14 @@ export const MergeScoresModal: React.FC<MergeScoresModalProps> = ({
     [orderedPages, selectedIds]
   );
 
-  const previewScoreData = useMemo<ScoreData | null>(() => {
-    if (selectedOrderedPages.length < 2) return null;
-    try {
-      return mergeScorePages(selectedOrderedPages, mergedTitle);
-    } catch {
-      return null;
-    }
-  }, [selectedOrderedPages, mergedTitle]);
+  const combinedPreviewSheets = useMemo(
+    () => selectedOrderedPages.flatMap((page) => getSheetImagesFromPage(page)),
+    [selectedOrderedPages]
+  );
 
-  // Allow Escape key to close the modal cleanly when idle
+  const exceedsSheetLimit = combinedPreviewSheets.length > MAX_SHEETS_PER_PAGE;
+
+  // Allow Escape key to close cleanly when idle
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !isMerging) {
@@ -84,7 +88,7 @@ export const MergeScoresModal: React.FC<MergeScoresModalProps> = ({
   }, [isMerging, onClose]);
 
   /**
-   * Toggles whether a specific sheet music page is included in the merged score.
+   * Toggles whether a sheet music page is included in the merged page.
    */
   const toggleSelection = (pageId: string) => {
     setSelectedIds((prev) => {
@@ -113,18 +117,19 @@ export const MergeScoresModal: React.FC<MergeScoresModalProps> = ({
   };
 
   /**
-   * Generates the merged digital score and delegates persistence to the parent lesson workspace.
+   * Merges the selected sheet images into a single Firestore-safe page payload and persists it.
    */
   const handleConfirm = async () => {
-    if (selectedOrderedPages.length < 2 || isMerging) return;
+    if (selectedOrderedPages.length < 2 || exceedsSheetLimit || isMerging) return;
     setIsMerging(true);
     setErrorMessage(null);
     try {
-      const finalTitle = mergedTitle.trim() || suggestMergedScoreTitle(selectedOrderedPages);
-      const mergedScoreData = mergeScorePages(selectedOrderedPages, finalTitle);
+      const payload = await mergeSheetMusicPagesPayload(selectedOrderedPages, mergedTitle);
       await onConfirmMerge({
-        mergedTitle: finalTitle,
-        mergedScoreData,
+        mergedTitle: payload.title,
+        scanImageDataUrl: payload.scanImageDataUrl,
+        diagrams: payload.diagrams,
+        scoreData: payload.scoreData,
         sourcePageIds: selectedOrderedPages.map((p) => p.id),
         removeSourcePages,
       });
@@ -139,7 +144,7 @@ export const MergeScoresModal: React.FC<MergeScoresModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Merge sheet music pages into one score"
+      aria-label="Merge sheet music photos into one page"
       className="fixed inset-0 z-50 bg-[#101E38]/70 backdrop-blur-xs flex items-center justify-center p-4"
     >
       <div className="w-full max-w-2xl max-h-[90vh] bg-[#FDFCF9] border border-[#DED9CE] rounded-2xl shadow-2xl flex flex-col overflow-hidden">
@@ -154,7 +159,7 @@ export const MergeScoresModal: React.FC<MergeScoresModalProps> = ({
                 Merge Sheet Music Pages
               </h2>
               <p className="text-xs text-[#4E5B73]">
-                Combine multiple pages into one continuous score for unified playback and export
+                Combine multipage score photos into one continuous page in this lesson
               </p>
             </div>
           </div>
@@ -163,7 +168,7 @@ export const MergeScoresModal: React.FC<MergeScoresModalProps> = ({
             type="button"
             disabled={isMerging}
             onClick={onClose}
-            aria-label="Close merge scores modal"
+            aria-label="Close merge sheets modal"
             className="min-h-[40px] min-w-[40px] rounded-xl text-[#4E5B73] hover:text-[#101E38] hover:bg-[#ECE9E0] flex items-center justify-center cursor-pointer"
           >
             <X className="w-5 h-5" />
@@ -172,9 +177,9 @@ export const MergeScoresModal: React.FC<MergeScoresModalProps> = ({
 
         {/* Scrollable Configuration Body */}
         <div className="flex-1 overflow-y-auto px-5 sm:px-6 py-5 space-y-5">
-          {/* Merged Score Title */}
+          {/* Merged Sheet Title */}
           <label className="block space-y-1.5 text-xs font-medium text-[#4E5B73]">
-            <span>Merged Score Title</span>
+            <span>Merged Page Title</span>
             <input
               type="text"
               value={mergedTitle}
@@ -185,13 +190,15 @@ export const MergeScoresModal: React.FC<MergeScoresModalProps> = ({
             />
           </label>
 
-          {/* Page Selection & Ordering List */}
+          {/* Page Selection & Ordering List with Thumbnails */}
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs text-[#4E5B73]">
               <span className="font-medium text-[#101E38]">
-                Select &amp; Order Pages ({selectedOrderedPages.length} selected)
+                Select &amp; Order Pages ({selectedOrderedPages.length} selected ·{' '}
+                {combinedPreviewSheets.length}{' '}
+                {combinedPreviewSheets.length === 1 ? 'sheet' : 'sheets'})
               </span>
-              <span>Use arrows to set musical order</span>
+              <span>Use arrows to set page order</span>
             </div>
 
             <div className="space-y-2">
@@ -200,10 +207,13 @@ export const MergeScoresModal: React.FC<MergeScoresModalProps> = ({
                 const selectedRank = isSelected
                   ? selectedOrderedPages.findIndex((p) => p.id === page.id) + 1
                   : null;
+                const pageSheets = getSheetImagesFromPage(page);
+                const thumbSrc = pageSheets[0]?.imageDataUrl;
+
                 return (
                   <div
                     key={page.id}
-                    className={`rounded-xl border p-3 flex items-center justify-between gap-3 transition-colors ${
+                    className={`rounded-xl border p-2.5 sm:p-3 flex items-center justify-between gap-3 transition-colors ${
                       isSelected
                         ? 'border-[#101E38]/35 bg-[#F7F6F2]'
                         : 'border-[#DED9CE] bg-[#FDFCF9] opacity-65'
@@ -223,18 +233,30 @@ export const MergeScoresModal: React.FC<MergeScoresModalProps> = ({
                       >
                         {isSelected && <Check className="w-3.5 h-3.5" />}
                       </span>
+
+                      {thumbSrc && (
+                        <img
+                          src={thumbSrc}
+                          alt=""
+                          aria-hidden="true"
+                          className="w-11 h-14 object-cover rounded-lg border border-[#DED9CE] bg-white shrink-0"
+                        />
+                      )}
+
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1.5">
                           <FileMusic className="w-3.5 h-3.5 text-[#9B6B2F] shrink-0" />
                           <p className="text-sm font-semibold text-[#101E38] truncate">
                             {page.scoreData.title || page.title}
                           </p>
                         </div>
                         <p className="text-xs text-[#4E5B73] truncate">
-                          Page {page.pageNumber} · Key of {page.scoreData.keySignature} ·{' '}
-                          {page.scoreData.timeSignature} · ♩ = {page.scoreData.tempo}
+                          Page {page.pageNumber}
+                          {pageSheets.length > 1 ? ` · ${pageSheets.length} sheets` : ' · 1 sheet'}
+                          {page.scoreData.composer ? ` · ${page.scoreData.composer}` : ''}
                         </p>
                       </div>
+
                       {selectedRank !== null && (
                         <span className="font-mono text-xs text-[#9B6B2F] font-semibold px-2 py-0.5 rounded-md bg-[#ECE9E0] shrink-0">
                           Part {selectedRank}
@@ -282,7 +304,7 @@ export const MergeScoresModal: React.FC<MergeScoresModalProps> = ({
                 }`}
               >
                 <p className="font-semibold">Keep individual pages</p>
-                <p className="opacity-75">Adds a new merged page alongside the originals</p>
+                <p className="opacity-75">Adds the merged page alongside the originals</p>
               </button>
               <button
                 type="button"
@@ -299,8 +321,8 @@ export const MergeScoresModal: React.FC<MergeScoresModalProps> = ({
             </div>
           </div>
 
-          {/* Optional Live Merged Engraving Preview */}
-          {previewScoreData && (
+          {/* Optional Stacked Visual Preview */}
+          {combinedPreviewSheets.length >= 2 && (
             <div className="space-y-2.5">
               <button
                 type="button"
@@ -308,19 +330,35 @@ export const MergeScoresModal: React.FC<MergeScoresModalProps> = ({
                 className="min-h-[40px] px-3.5 rounded-xl border border-[#DED9CE] bg-[#F7F6F2] text-xs font-medium text-[#101E38] hover:bg-[#ECE9E0] inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Eye className="w-3.5 h-3.5" />
-                <span>{showPreview ? 'Hide Engraved Preview' : 'Preview Merged Score'}</span>
+                <span>{showPreview ? 'Hide Combined Preview' : 'Preview Combined Sheets'}</span>
               </button>
 
               {showPreview && (
-                <div className="rounded-xl border border-[#DED9CE] bg-white p-4 max-h-[320px] overflow-y-auto">
-                  <EngravedScoreView
-                    abcNotation={previewScoreData.abcNotation}
-                    transpose={previewScoreData.transpose}
-                    tempo={previewScoreData.tempo}
-                    compact
-                  />
+                <div className="rounded-xl border border-[#DED9CE] bg-white p-3 max-h-[340px] overflow-y-auto space-y-3">
+                  {combinedPreviewSheets.map((sheet, idx) => (
+                    <div key={`${sheet.id}_${idx}`} className="space-y-1">
+                      <p className="text-[11px] font-mono text-[#4E5B73]">
+                        Sheet {idx + 1} of {combinedPreviewSheets.length}
+                      </p>
+                      <img
+                        src={sheet.imageDataUrl}
+                        alt={sheet.label}
+                        className="w-full h-auto rounded-lg border border-[#ECE9E0]"
+                      />
+                    </div>
+                  ))}
                 </div>
               )}
+            </div>
+          )}
+
+          {exceedsSheetLimit && (
+            <div
+              role="alert"
+              className="px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900"
+            >
+              A single merged page can hold up to {MAX_SHEETS_PER_PAGE} sheets. Please deselect
+              some pages ({combinedPreviewSheets.length} selected).
             </div>
           )}
 
@@ -338,8 +376,8 @@ export const MergeScoresModal: React.FC<MergeScoresModalProps> = ({
         <div className="px-5 sm:px-6 py-4 border-t border-[#DED9CE] bg-[#F7F6F2] flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs text-[#4E5B73]">
             {selectedOrderedPages.length < 2
-              ? 'Select at least 2 score pages to merge.'
-              : `Ready to combine ${selectedOrderedPages.length} pages into one continuous score.`}
+              ? 'Select at least 2 sheet music pages to merge.'
+              : `Ready to merge ${combinedPreviewSheets.length} sheets into one continuous page.`}
           </p>
           <div className="flex items-center gap-2.5">
             <button
@@ -352,7 +390,7 @@ export const MergeScoresModal: React.FC<MergeScoresModalProps> = ({
             </button>
             <button
               type="button"
-              disabled={selectedOrderedPages.length < 2 || isMerging}
+              disabled={selectedOrderedPages.length < 2 || exceedsSheetLimit || isMerging}
               onClick={() => void handleConfirm()}
               className="min-h-[44px] px-5 rounded-xl bg-[#101E38] text-[#F7F6F2] text-sm font-medium inline-flex items-center gap-2 hover:bg-[#1A2D52] disabled:opacity-45 cursor-pointer"
             >
@@ -361,7 +399,7 @@ export const MergeScoresModal: React.FC<MergeScoresModalProps> = ({
               ) : (
                 <Layers className="w-4 h-4" />
               )}
-              <span>{isMerging ? 'Merging…' : 'Merge Scores'}</span>
+              <span>{isMerging ? 'Merging…' : 'Merge into One Page'}</span>
             </button>
           </div>
         </div>

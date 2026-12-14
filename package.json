@@ -17,7 +17,6 @@
     "@tailwindcss/vite": "^4.3.3",
     "@vercel/functions": "^4.0.0",
     "@vitejs/plugin-react": "^6.1.1",
-    "abcjs": "^6.7.3",
     "dotenv": "^17.2.3",
     "eslint": "^10.17.0",
     "express": "^4.21.2",

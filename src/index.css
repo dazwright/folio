@@ -82,13 +82,7 @@
   padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
 }
 
-/* Engraved ABCJS score SVG responsiveness */
-.folio-score-svg svg {
-  width: 100%;
-  height: auto;
-  display: block;
-}
-
-.folio-score-dark svg {
+/* Low-glare night stand mode for formatted sheet music photos */
+.folio-sheet-night {
   filter: invert(0.92) hue-rotate(180deg);
 }

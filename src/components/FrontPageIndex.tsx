@@ -332,7 +332,7 @@ export const FrontPageIndex: React.FC<FrontPageIndexProps> = ({
           </div>
           <p className="text-sm sm:text-base text-[#4E5B73] max-w-2xl leading-relaxed">
             Tap any entry below to open its pages, add Apple Pencil annotations, scan handwritten
-            notes with diagrams, or practice scanned sheet music full screen.
+            notes with diagrams, or read formatted sheet music photos full screen.
           </p>
         </div>
 
@@ -377,7 +377,7 @@ export const FrontPageIndex: React.FC<FrontPageIndexProps> = ({
               className="min-h-[48px] flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border border-[#DED9CE] bg-[#F7F6F2] text-[#101E38] text-sm font-medium hover:bg-[#ECE9E0] disabled:opacity-60 transition-colors cursor-pointer"
             >
               <FileMusic className="w-4 h-4 text-[#9B6B2F] shrink-0" />
-              <span className="truncate">Scan Score</span>
+              <span className="truncate">Sheet Music</span>
             </button>
           </div>
         </div>
@@ -461,8 +461,8 @@ export const FrontPageIndex: React.FC<FrontPageIndexProps> = ({
               </h2>
               <p className="text-sm text-[#4E5B73] leading-relaxed">
                 {filterMode === 'scores'
-                  ? 'Scan a printed score inside any lesson to convert it into an editable digital format and practice full screen.'
-                  : 'Create your first music lesson or load a sample piano lesson with a two-page Minuet score to explore practice mode.'}
+                  ? 'Photograph or upload sheet music inside any lesson to crop, straighten, and format it for crisp reading and full-screen practice.'
+                  : 'Create your first music lesson or load a sample piano lesson with a two-page Minuet sheet to explore practice mode.'}
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-3">

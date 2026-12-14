@@ -54,8 +54,8 @@ export const SignInCover: React.FC = () => {
               </h1>
               <p className="text-base sm:text-lg text-[#4E5B73] leading-relaxed max-w-xl mx-auto lg:mx-0">
                 Built for your iPad music stand. Capture typed notes, Apple Pencil handwriting with
-                instant text interpretation, intelligent OCR with preserved diagrams, and editable
-                sheet music for full-screen swipe practice.
+                instant text interpretation, intelligent OCR with preserved diagrams, and formatted
+                sheet music photos for crisp full-screen swipe reading.
               </p>
             </div>
 
@@ -68,10 +68,10 @@ export const SignInCover: React.FC = () => {
                 </dd>
               </div>
               <div>
-                <dt className="text-sm font-semibold text-[#101E38]">Full-Screen Practice</dt>
+                <dt className="text-sm font-semibold text-[#101E38]">Full-Screen Reading</dt>
                 <dd className="text-xs sm:text-sm text-[#4E5B73] mt-0.5">
-                  Convert scanned scores into editable notation and swipe seamlessly across pages
-                  with a built-in metronome.
+                  Crop, straighten, and enhance photos of sheet music for clear reading and swipe
+                  seamlessly across pages with a built-in metronome.
                 </dd>
               </div>
             </dl>

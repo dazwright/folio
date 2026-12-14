@@ -27,6 +27,7 @@ import {
   updatePracticeItem,
 } from './lib/folioRepository';
 import type {
+  ExtractedDiagram,
   Lesson,
   LessonPage,
   PageType,
@@ -488,12 +489,14 @@ export default function App() {
   };
 
   /**
-   * Creates a new merged sheet music page from selected score pages, optionally removes the
-   * original source pages, syncs the lesson index, and returns the newly merged page.
+   * Creates a new merged multi-sheet music page from selected sheet music pages, optionally
+   * removes the original source pages, syncs the lesson index, and returns the merged page.
    */
   const handleMergeScorePages = async (params: {
     mergedTitle: string;
-    mergedScoreData: ScoreData;
+    scanImageDataUrl: string;
+    diagrams: ExtractedDiagram[];
+    scoreData: ScoreData;
     sourcePageIds: string[];
     removeSourcePages: boolean;
   }): Promise<LessonPage | null> => {
@@ -509,7 +512,9 @@ export default function App() {
       'sheet_music',
       {
         title: params.mergedTitle,
-        scoreData: params.mergedScoreData,
+        scanImageDataUrl: params.scanImageDataUrl,
+        diagrams: params.diagrams,
+        scoreData: params.scoreData,
       }
     );
 

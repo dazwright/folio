@@ -1,23 +1,35 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
+  ChevronDown,
+  ChevronUp,
+  Crop,
   Download,
-  Edit3,
-  Eye,
+  FileImage,
   FileMusic,
   Layers,
   Loader2,
   Maximize2,
-  Minus,
   Plus,
-  RefreshCw,
+  SlidersHorizontal,
+  Trash2,
   Upload,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import type { LessonPage, ScoreData } from '../types/folio';
 import type { MetronomeController } from '../hooks/useMetronome';
-import { convertScoreToMusicXml, downloadTextFile, prepareScannedImage } from '../lib/imageUtils';
-import { recognizeSheetMusicScore } from '../lib/ocrClient';
-import { EngravedScoreView } from './EngravedScoreView';
+import { generateSafeId } from '../lib/folioRepository';
+import {
+  downloadImageDataUrl,
+  getSheetImagesFromPage,
+  MAX_SHEETS_PER_PAGE,
+  packSheetImagesForPage,
+  stitchSheetImagesToSingleJpeg,
+  type SheetFormatPreset,
+  type SheetImageEntry,
+} from '../lib/sheetMusicFormatter';
+import { SheetMusicFormatModal } from './SheetMusicFormatModal';
 
 interface SheetMusicPageProps {
   page: LessonPage;
@@ -28,51 +40,21 @@ interface SheetMusicPageProps {
   onOpenMergeScores?: () => void;
 }
 
-const KEY_SIGNATURES = [
-  'C', 'G', 'D', 'A', 'E', 'B', 'F', 'Bb', 'Eb', 'Ab', 'Db',
-  'Am', 'Em', 'Bm', 'F#m', 'Dm', 'Gm', 'Cm', 'Fm',
-];
+type FormatTarget = { mode: 'replace'; index: number } | { mode: 'append' };
+
+interface PendingFormatState {
+  src: string;
+  isObjectUrl: boolean;
+  initialPreset: SheetFormatPreset;
+  target: FormatTarget;
+}
 
 const TIME_SIGNATURES = ['4/4', '3/4', '2/4', '6/8', '3/8', '2/2', '9/8', '12/8'];
 
-const QUICK_NOTATION_TOKENS = [
-  { label: 'Bar |', token: ' | ' },
-  { label: 'Repeat :|', token: ' :|\n' },
-  { label: 'End |]', token: ' |]' },
-  { label: 'Sharp ^', token: '^' },
-  { label: 'Flat _', token: '_' },
-  { label: 'Nat =', token: '=' },
-  { label: 'Rest z2', token: ' z2 ' },
-  { label: 'Chord [CEG]', token: ' [CEG]2 ' },
-  { label: 'mf', token: ' !mf! ' },
-  { label: 'p', token: ' !p! ' },
-  { label: 'f', token: ' !f! ' },
-];
-
-const STARTER_TEMPLATE_ABC = `X:1
-T:Scale & Arpeggio Study
-C:Lesson Exercise
-M:4/4
-L:1/8
-Q:1/4=96
-K:C
-!mf! CDEF GABc | dcBA GFED | [CEG]4 [DFA]4 | [EGB]4 [CEG]4 |]`;
-
 /**
- * Updates or inserts a single ABC header field (such as T:, C:, M:, Q:, K:) inside ABC notation text.
- */
-function syncAbcHeader(abc: string, prefix: string, value: string): string {
-  const regex = new RegExp(`^${prefix}:.*$`, 'm');
-  if (regex.test(abc)) {
-    return abc.replace(regex, `${prefix}:${value}`);
-  }
-  return `${prefix}:${value}\n${abc}`;
-}
-
-/**
- * Sheet music page supporting camera/photo scanning with Optical Music Recognition (OMR),
- * automatic conversion into editable digital notation (ABC + MusicXML export), live transposition,
- * audio playback, and one-tap launch into Full-Screen Practice Mode.
+ * Sheet music page designed to capture, crop, straighten, and enhance single or multi-page photos
+ * of printed or handwritten music so they are crisp and easy to read on an iPad music stand, with
+ * support for merging multiple pages into one continuous page and launching Full-Screen Practice Mode.
  */
 export const SheetMusicPage: React.FC<SheetMusicPageProps> = ({
   page,
@@ -84,19 +66,32 @@ export const SheetMusicPage: React.FC<SheetMusicPageProps> = ({
 }) => {
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const abcEditorRef = useRef<HTMLTextAreaElement>(null);
+  const pendingInputTargetRef = useRef<FormatTarget>({ mode: 'append' });
 
-  const [viewMode, setViewMode] = useState<'engraved' | 'edit' | 'scan'>('engraved');
-  const [isScanning, setIsScanning] = useState(false);
-  const [scanError, setScanError] = useState<string | null>(null);
+  const [pendingFormat, setPendingFormat] = useState<PendingFormatState | null>(null);
+  const [zoomPercent, setZoomPercent] = useState<number>(100);
+  const [showDetails, setShowDetails] = useState<boolean>(false);
+  const [isUpdatingSheets, setIsUpdatingSheets] = useState<boolean>(false);
+  const [isDownloading, setIsDownloading] = useState<boolean>(false);
+  const [sheetError, setSheetError] = useState<string | null>(null);
 
   const score = page.scoreData;
-  const hasScore = Boolean(score.abcNotation.trim());
-  const hasScan = Boolean(page.scanImageDataUrl);
+  const sheets = useMemo(() => getSheetImagesFromPage(page), [page]);
+  const hasScan = sheets.length > 0;
+  const canAddMoreSheets = sheets.length < MAX_SHEETS_PER_PAGE;
 
-  // Sync the shared metronome's tempo and time signature whenever a sheet music page loads or its tempo/meter changes
+  // Release temporary object URLs cleanly whenever pendingFormat changes or component unmounts
   useEffect(() => {
-    if (!hasScore && !hasScan) return;
+    return () => {
+      if (pendingFormat?.isObjectUrl) {
+        URL.revokeObjectURL(pendingFormat.src);
+      }
+    };
+  }, [pendingFormat]);
+
+  // Sync the discreet metronome's tempo and time signature when viewing a sheet music page
+  useEffect(() => {
+    if (!hasScan) return;
     metronome.syncToScore(
       score.tempo || 96,
       score.timeSignature || '4/4',
@@ -108,7 +103,6 @@ export const SheetMusicPage: React.FC<SheetMusicPageProps> = ({
   }, [
     page.id,
     page.title,
-    hasScore,
     hasScan,
     score.tempo,
     score.timeSignature,
@@ -118,194 +112,236 @@ export const SheetMusicPage: React.FC<SheetMusicPageProps> = ({
   ]);
 
   /**
-   * Applies partial edits to scoreData and keeps synchronized ABC headers in step.
+   * Applies partial edits to piece metadata (title, composer, meter, tempo, practice notes)
+   * while keeping Firestore ScoreData schema fields intact.
    */
   const updateScoreField = (patch: Partial<ScoreData>) => {
-    let nextAbc = patch.abcNotation ?? score.abcNotation;
-    if (nextAbc.trim()) {
-      if (patch.title !== undefined) nextAbc = syncAbcHeader(nextAbc, 'T', patch.title);
-      if (patch.composer !== undefined) nextAbc = syncAbcHeader(nextAbc, 'C', patch.composer);
-      if (patch.timeSignature !== undefined) {
-        nextAbc = syncAbcHeader(nextAbc, 'M', patch.timeSignature);
-      }
-      if (patch.tempo !== undefined) {
-        nextAbc = syncAbcHeader(nextAbc, 'Q', `1/4=${patch.tempo}`);
-      }
-      if (patch.keySignature !== undefined) {
-        nextAbc = syncAbcHeader(nextAbc, 'K', patch.keySignature);
-      }
-    }
-
     onChange({
       scoreData: {
         ...score,
         ...patch,
-        abcNotation: nextAbc,
       },
     });
   };
 
   /**
-   * Sends a scanned sheet music image to the server-side OMR endpoint and populates the digital score.
+   * Packs an updated list of sheet images within Firestore size budgets and persists to the page.
    */
-  const runSheetMusicOcr = async (ocrDataUrl: string, storageDataUrl: string) => {
-    setIsScanning(true);
-    setScanError(null);
+  const commitSheets = async (nextSheets: SheetImageEntry[]) => {
+    setIsUpdatingSheets(true);
+    setSheetError(null);
     try {
-      const result = await recognizeSheetMusicScore(ocrDataUrl);
-      const updates: Partial<LessonPage> = {
-        scanImageDataUrl: storageDataUrl,
+      const { scanImageDataUrl, diagrams } = await packSheetImagesForPage(nextSheets);
+      onChange({
+        scanImageDataUrl,
+        diagrams,
         scoreData: {
-          title: result.title || 'Scanned Piece',
-          composer: result.composer || '',
-          keySignature: result.keySignature || 'C',
-          timeSignature: result.timeSignature || '4/4',
-          tempo: Math.min(320, Math.max(20, Number(result.tempo) || 96)),
-          abcNotation: result.abcNotation || STARTER_TEMPLATE_ABC,
+          ...score,
+          abcNotation: '',
           transpose: 0,
-          practiceNotes: result.practiceNotes || '',
         },
-      };
-      if (result.title && (page.title.startsWith('Sheet Music') || page.title === 'Scanned Score')) {
-        updates.title = result.title;
-      }
-      onChange(updates);
-      setViewMode('engraved');
+      });
     } catch (err: unknown) {
-      setScanError(err instanceof Error ? err.message : 'Sheet music recognition failed.');
+      setSheetError(err instanceof Error ? err.message : 'Unable to update sheet music images.');
     } finally {
-      setIsScanning(false);
+      setIsUpdatingSheets(false);
     }
   };
 
   /**
-   * Prepares an uploaded or camera-captured score image and triggers OMR conversion.
+   * Launches the camera or file picker targeting either a new appended sheet or replacing an existing sheet.
    */
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const triggerPhotoPicker = (source: 'camera' | 'file', target: FormatTarget) => {
+    pendingInputTargetRef.current = target;
+    if (source === 'camera') {
+      cameraInputRef.current?.click();
+    } else {
+      fileInputRef.current?.click();
+    }
+  };
+
+  /**
+   * Opens the interactive sheet music formatter modal immediately after a photo is chosen or captured.
+   */
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
 
-    try {
-      setIsScanning(true);
-      setScanError(null);
-      const { ocrDataUrl, storageDataUrl } = await prepareScannedImage(file);
-      await runSheetMusicOcr(ocrDataUrl, storageDataUrl);
-    } catch (err: unknown) {
-      setIsScanning(false);
-      setScanError(err instanceof Error ? err.message : 'Could not read image file.');
-    }
-  };
-
-  /**
-   * Inserts a quick musical notation token at the active cursor position inside the ABC editor.
-   */
-  const insertNotationToken = (token: string) => {
-    const el = abcEditorRef.current;
-    if (!el) {
-      updateScoreField({ abcNotation: `${score.abcNotation}${token}` });
-      return;
-    }
-    const start = el.selectionStart ?? score.abcNotation.length;
-    const end = el.selectionEnd ?? score.abcNotation.length;
-    const next = score.abcNotation.slice(0, start) + token + score.abcNotation.slice(end);
-    updateScoreField({ abcNotation: next });
-    window.requestAnimationFrame(() => {
-      el.focus();
-      const pos = start + token.length;
-      el.setSelectionRange(pos, pos);
+    setSheetError(null);
+    const objectUrl = URL.createObjectURL(file);
+    setPendingFormat({
+      src: objectUrl,
+      isObjectUrl: true,
+      initialPreset: 'clean',
+      target: pendingInputTargetRef.current,
     });
   };
 
   /**
-   * Exports the converted score as a standard MusicXML (.musicxml) file.
+   * Applies the newly formatted image to the targeted sheet slot (append or replace).
    */
-  const handleExportMusicXml = () => {
-    const safeName = (score.title || page.title || 'folio-score')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-');
-    const xml = convertScoreToMusicXml(score);
-    downloadTextFile(`${safeName}.musicxml`, xml, 'application/vnd.recordare.musicxml+xml');
+  const handleFormatConfirmed = async (formattedDataUrl: string) => {
+    const target = pendingFormat?.target ?? { mode: 'append' };
+    setPendingFormat(null);
+
+    let nextSheets: SheetImageEntry[];
+    if (target.mode === 'replace' && target.index >= 0 && target.index < sheets.length) {
+      nextSheets = sheets.map((sheet, idx) =>
+        idx === target.index ? { ...sheet, imageDataUrl: formattedDataUrl } : sheet
+      );
+    } else {
+      nextSheets = [
+        ...sheets,
+        {
+          id: generateSafeId('sht'),
+          label: `Sheet ${sheets.length + 1}`,
+          imageDataUrl: formattedDataUrl,
+        },
+      ];
+    }
+
+    await commitSheets(nextSheets);
   };
 
   /**
-   * Exports the converted score as a plain ABC notation (.abc) file.
+   * Moves an individual sheet earlier or later inside a multi-sheet merged page.
    */
-  const handleExportAbc = () => {
-    const safeName = (score.title || page.title || 'folio-score')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-');
-    downloadTextFile(`${safeName}.abc`, score.abcNotation, 'text/plain;charset=utf-8');
+  const handleMoveSheet = async (index: number, delta: -1 | 1) => {
+    const targetIndex = index + delta;
+    if (targetIndex < 0 || targetIndex >= sheets.length) return;
+    const nextSheets = [...sheets];
+    const [moved] = nextSheets.splice(index, 1);
+    nextSheets.splice(targetIndex, 0, moved);
+    await commitSheets(nextSheets);
+  };
+
+  /**
+   * Removes an individual sheet from a multi-sheet page.
+   */
+  const handleRemoveSheet = async (index: number) => {
+    if (sheets.length <= 1) return;
+    const nextSheets = sheets.filter((_, idx) => idx !== index);
+    await commitSheets(nextSheets);
+  };
+
+  /**
+   * Downloads the formatted sheet music page (stitching multiple sheets into one vertical JPEG).
+   */
+  const handleDownloadSheet = async () => {
+    if (!hasScan || isDownloading) return;
+    setIsDownloading(true);
+    setSheetError(null);
+    try {
+      const safeName = (score.title || page.title || 'folio-sheet-music')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '');
+      const finalDataUrl =
+        sheets.length === 1
+          ? sheets[0].imageDataUrl
+          : await stitchSheetImagesToSingleJpeg(sheets.map((s) => s.imageDataUrl));
+      downloadImageDataUrl(`${safeName || 'folio-sheet-music'}.jpg`, finalDataUrl);
+    } catch (err: unknown) {
+      setSheetError(err instanceof Error ? err.message : 'Unable to export combined sheet image.');
+    } finally {
+      setIsDownloading(false);
+    }
   };
 
   return (
     <div className="space-y-5">
+      {/* Interactive Sheet Music Photo Formatter Modal */}
+      {pendingFormat && (
+        <SheetMusicFormatModal
+          imageSrc={pendingFormat.src}
+          initialPreset={pendingFormat.initialPreset}
+          onCancel={() => setPendingFormat(null)}
+          onConfirm={(url) => void handleFormatConfirmed(url)}
+        />
+      )}
+
+      {/* Hidden Camera & File Inputs */}
       <input
         ref={cameraInputRef}
         type="file"
         accept="image/*"
         capture="environment"
-        onChange={(e) => void handleFileChange(e)}
+        onChange={handleFileChange}
         className="hidden"
       />
       <input
         ref={fileInputRef}
         type="file"
         accept="image/*"
-        onChange={(e) => void handleFileChange(e)}
+        onChange={handleFileChange}
         className="hidden"
       />
 
       {/* Primary Sheet Music Toolbar */}
       <div className="bg-[#FDFCF9] border border-[#DED9CE] rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          {(hasScore || hasScan) && (
+          {hasScan && (
             <button
               type="button"
+              disabled={isUpdatingSheets}
               onClick={onEnterPracticeMode}
-              className="min-h-[44px] px-4 rounded-xl bg-[#101E38] text-[#F7F6F2] text-sm font-medium inline-flex items-center gap-2 hover:bg-[#1A2D52] transition-colors cursor-pointer whitespace-nowrap"
+              className="min-h-[44px] px-4 rounded-xl bg-[#101E38] text-[#F7F6F2] text-sm font-medium inline-flex items-center gap-2 hover:bg-[#1A2D52] disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
             >
               <Maximize2 className="w-4 h-4" />
               <span>Practice Full Screen</span>
             </button>
           )}
 
-          <button
-            type="button"
-            disabled={isScanning}
-            onClick={() => cameraInputRef.current?.click()}
-            className="min-h-[44px] px-3.5 rounded-xl border border-[#DED9CE] bg-[#F7F6F2] text-[#101E38] text-xs sm:text-sm font-medium inline-flex items-center gap-2 hover:bg-[#ECE9E0] disabled:opacity-50 transition-colors cursor-pointer"
-          >
-            <Camera className="w-4 h-4" />
-            <span>{hasScan ? 'Rescan Score' : 'Scan Sheet Music'}</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={isScanning}
-            onClick={() => fileInputRef.current?.click()}
-            className="min-h-[44px] px-3.5 rounded-xl border border-[#DED9CE] bg-[#F7F6F2] text-[#101E38] text-xs sm:text-sm font-medium inline-flex items-center gap-2 hover:bg-[#ECE9E0] disabled:opacity-50 transition-colors cursor-pointer"
-          >
-            <Upload className="w-4 h-4" />
-            <span>Upload Score</span>
-          </button>
-
-          {hasScan && (
+          {hasScan && sheets.length === 1 && (
             <button
               type="button"
-              disabled={isScanning}
-              onClick={() => void runSheetMusicOcr(page.scanImageDataUrl, page.scanImageDataUrl)}
-              className="min-h-[44px] px-3 rounded-xl border border-[#DED9CE] text-xs font-medium text-[#4E5B73] hover:text-[#101E38] hover:bg-[#ECE9E0] inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              disabled={isUpdatingSheets}
+              onClick={() =>
+                setPendingFormat({
+                  src: sheets[0].imageDataUrl,
+                  isObjectUrl: false,
+                  initialPreset: 'original',
+                  target: { mode: 'replace', index: 0 },
+                })
+              }
+              className="min-h-[44px] px-3.5 rounded-xl border border-[#DED9CE] bg-[#F7F6F2] text-[#101E38] text-xs sm:text-sm font-medium inline-flex items-center gap-2 hover:bg-[#ECE9E0] disabled:opacity-50 transition-colors cursor-pointer"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Re-convert</span>
+              <Crop className="w-4 h-4 text-[#9B6B2F]" />
+              <span>Crop &amp; Format</span>
             </button>
+          )}
+
+          {canAddMoreSheets && (
+            <>
+              <button
+                type="button"
+                disabled={isUpdatingSheets}
+                onClick={() =>
+                  triggerPhotoPicker('camera', hasScan ? { mode: 'append' } : { mode: 'append' })
+                }
+                className="min-h-[44px] px-3.5 rounded-xl border border-[#DED9CE] bg-[#F7F6F2] text-[#101E38] text-xs sm:text-sm font-medium inline-flex items-center gap-2 hover:bg-[#ECE9E0] disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                {hasScan ? <Plus className="w-4 h-4" /> : <Camera className="w-4 h-4" />}
+                <span>{hasScan ? 'Add Sheet (Camera)' : 'Take Photo'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isUpdatingSheets}
+                onClick={() => triggerPhotoPicker('file', { mode: 'append' })}
+                className="min-h-[44px] px-3.5 rounded-xl border border-[#DED9CE] bg-[#F7F6F2] text-[#101E38] text-xs sm:text-sm font-medium inline-flex items-center gap-2 hover:bg-[#ECE9E0] disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                <Upload className="w-4 h-4" />
+                <span>{hasScan ? 'Add Sheet (Upload)' : 'Upload Photo'}</span>
+              </button>
+            </>
           )}
 
           {canMergeScores && onOpenMergeScores && (
             <button
               type="button"
-              disabled={isScanning}
+              disabled={isUpdatingSheets}
               onClick={onOpenMergeScores}
               className="min-h-[44px] px-3.5 rounded-xl border border-[#DED9CE] bg-[#F7F6F2] text-[#101E38] text-xs sm:text-sm font-medium inline-flex items-center gap-1.5 hover:bg-[#ECE9E0] disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
             >
@@ -315,136 +351,223 @@ export const SheetMusicPage: React.FC<SheetMusicPageProps> = ({
           )}
         </div>
 
-        {(hasScore || hasScan) && (
-          <div className="inline-flex items-center p-1 rounded-xl bg-[#ECE9E0]">
-            <button
-              type="button"
-              onClick={() => setViewMode('engraved')}
-              className={`min-h-[36px] px-3 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                viewMode === 'engraved'
-                  ? 'bg-[#FDFCF9] text-[#101E38] shadow-xs'
-                  : 'text-[#4E5B73] hover:text-[#101E38]'
-              }`}
-            >
-              <FileMusic className="w-3.5 h-3.5" />
-              <span>Engraved</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('edit')}
-              className={`min-h-[36px] px-3 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                viewMode === 'edit'
-                  ? 'bg-[#FDFCF9] text-[#101E38] shadow-xs'
-                  : 'text-[#4E5B73] hover:text-[#101E38]'
-              }`}
-            >
-              <Edit3 className="w-3.5 h-3.5" />
-              <span>Edit Digital</span>
-            </button>
-            {hasScan && (
+        {hasScan && (
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Reading Zoom Controls */}
+            <div className="inline-flex items-center gap-0.5 p-1 rounded-xl bg-[#ECE9E0]">
               <button
                 type="button"
-                onClick={() => setViewMode('scan')}
-                className={`min-h-[36px] px-3 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                  viewMode === 'scan'
-                    ? 'bg-[#FDFCF9] text-[#101E38] shadow-xs'
-                    : 'text-[#4E5B73] hover:text-[#101E38]'
-                }`}
+                aria-label="Zoom out sheet music"
+                disabled={zoomPercent <= 70}
+                onClick={() => setZoomPercent((z) => Math.max(70, z - 15))}
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#101E38] hover:bg-[#FDFCF9] disabled:opacity-35 cursor-pointer"
               >
-                <Eye className="w-3.5 h-3.5" />
-                <span>Original Scan</span>
+                <ZoomOut className="w-4 h-4" />
               </button>
-            )}
+              <button
+                type="button"
+                onClick={() => setZoomPercent(100)}
+                title="Reset zoom to fit width"
+                className="min-h-[36px] px-2 rounded-lg font-mono text-xs text-[#101E38] hover:bg-[#FDFCF9] tabular-nums cursor-pointer"
+              >
+                {zoomPercent}%
+              </button>
+              <button
+                type="button"
+                aria-label="Zoom in sheet music"
+                disabled={zoomPercent >= 200}
+                onClick={() => setZoomPercent((z) => Math.min(200, z + 15))}
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#101E38] hover:bg-[#FDFCF9] disabled:opacity-35 cursor-pointer"
+              >
+                <ZoomIn className="w-4 h-4" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              disabled={isDownloading || isUpdatingSheets}
+              onClick={() => void handleDownloadSheet()}
+              title={
+                sheets.length > 1
+                  ? 'Download all merged sheets as one combined JPEG'
+                  : 'Download formatted sheet music image'
+              }
+              className="min-h-[44px] px-3 rounded-xl border border-[#DED9CE] bg-[#F7F6F2] text-xs font-medium text-[#101E38] hover:bg-[#ECE9E0] inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+            >
+              {isDownloading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              <span className="hidden sm:inline">
+                {sheets.length > 1 ? 'Save Combined' : 'Save Image'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowDetails((v) => !v)}
+              className={`min-h-[44px] px-3 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                showDetails
+                  ? 'border-[#101E38] bg-[#101E38] text-[#F7F6F2]'
+                  : 'border-[#DED9CE] bg-[#F7F6F2] text-[#101E38] hover:bg-[#ECE9E0]'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>Details</span>
+              {showDetails ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+            </button>
           </div>
         )}
       </div>
 
-      {scanError && (
+      {sheetError && (
         <div
           role="alert"
           className="px-4 py-3 rounded-xl bg-red-50 border border-red-200 text-sm text-red-800"
         >
-          {scanError}
+          {sheetError}
         </div>
       )}
 
-      {isScanning && (
-        <div className="bg-[#FDFCF9] border border-[#DED9CE] rounded-2xl p-10 flex flex-col items-center justify-center text-center space-y-3">
-          <Loader2 className="w-8 h-8 text-[#101E38] animate-spin" />
-          <div className="space-y-1">
-            <p className="font-serif text-xl font-semibold text-[#101E38]">
-              Converting sheet music into editable notation…
-            </p>
-            <p className="text-sm text-[#4E5B73]">
-              Reading staves, key signature, meter, pitches, and rhythms via Optical Music
-              Recognition.
-            </p>
+      {/* Collapsible Piece Details & Practice Notes (synced with discreet metronome & search) */}
+      {hasScan && showDetails && (
+        <div className="bg-[#FDFCF9] border border-[#DED9CE] rounded-2xl p-5 space-y-4">
+          <div className="flex items-center justify-between border-b border-[#ECE9E0] pb-2.5">
+            <h3 className="font-serif text-base font-semibold text-[#101E38]">
+              Piece Details &amp; Metronome Link
+            </h3>
+            <span className="text-xs text-[#4E5B73]">
+              Tempo &amp; meter sync automatically with the metronome
+            </span>
           </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <label className="space-y-1 text-xs font-medium text-[#4E5B73]">
+              <span>Piece Title</span>
+              <input
+                type="text"
+                value={score.title}
+                maxLength={160}
+                placeholder={page.title}
+                onChange={(e) => updateScoreField({ title: e.target.value })}
+                className="w-full min-h-[42px] px-3 rounded-xl border border-[#DED9CE] bg-[#F7F6F2] text-sm text-[#101E38] focus:outline-none focus:border-[#101E38]"
+              />
+            </label>
+
+            <label className="space-y-1 text-xs font-medium text-[#4E5B73]">
+              <span>Composer</span>
+              <input
+                type="text"
+                value={score.composer}
+                maxLength={120}
+                placeholder="Optional"
+                onChange={(e) => updateScoreField({ composer: e.target.value })}
+                className="w-full min-h-[42px] px-3 rounded-xl border border-[#DED9CE] bg-[#F7F6F2] text-sm text-[#101E38] focus:outline-none focus:border-[#101E38]"
+              />
+            </label>
+
+            <label className="space-y-1 text-xs font-medium text-[#4E5B73]">
+              <span>Time Signature</span>
+              <select
+                value={score.timeSignature}
+                onChange={(e) => updateScoreField({ timeSignature: e.target.value })}
+                className="w-full min-h-[42px] px-2.5 rounded-xl border border-[#DED9CE] bg-[#F7F6F2] text-sm text-[#101E38] focus:outline-none focus:border-[#101E38]"
+              >
+                {TIME_SIGNATURES.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="space-y-1 text-xs font-medium text-[#4E5B73]">
+              <span>Practice Tempo (BPM)</span>
+              <input
+                type="number"
+                min={20}
+                max={320}
+                value={score.tempo}
+                onChange={(e) =>
+                  updateScoreField({
+                    tempo: Math.min(320, Math.max(20, Number(e.target.value) || 96)),
+                  })
+                }
+                className="w-full min-h-[42px] px-3 rounded-xl border border-[#DED9CE] bg-[#F7F6F2] text-sm font-mono tabular-nums text-[#101E38] focus:outline-none focus:border-[#101E38]"
+              />
+            </label>
+          </div>
+
+          <label className="block space-y-1 text-xs font-medium text-[#4E5B73]">
+            <span>Performance &amp; Reading Notes</span>
+            <textarea
+              value={score.practiceNotes}
+              onChange={(e) => updateScoreField({ practiceNotes: e.target.value })}
+              rows={2}
+              placeholder="Fingerings, dynamics, page-turn reminders, tricky bars…"
+              className="w-full text-sm p-3 rounded-xl border border-[#DED9CE] bg-[#F7F6F2] text-[#101E38] focus:outline-none focus:border-[#101E38]"
+            />
+          </label>
         </div>
       )}
 
-      {/* Empty Sheet Music State */}
-      {!isScanning && !hasScore && !hasScan && (
+      {/* Empty Sheet Music Photo State */}
+      {!hasScan && (
         <div className="bg-[#FDFCF9] border border-dashed border-[#C7C0B2] rounded-2xl p-10 sm:p-14 text-center space-y-5">
           <div className="w-14 h-14 rounded-2xl bg-[#ECE9E0] text-[#9B6B2F] mx-auto flex items-center justify-center">
             <FileMusic className="w-7 h-7" />
           </div>
           <div className="max-w-lg mx-auto space-y-2">
             <h3 className="font-serif text-2xl font-semibold text-[#101E38]">
-              Scan sheet music into an editable score
+              Format photos of your sheet music for reading
             </h3>
             <p className="text-sm text-[#4E5B73] leading-relaxed">
-              Capture printed or handwritten sheet music with your iPad camera to automatically
-              convert it into an editable digital format with audio playback, transposition,
-              MusicXML export, and full-screen swipe practice.
+              Take a photo with your iPad camera or upload existing images. Folio crops away the
+              background, straightens tilted staves, removes shadows, and sharpens ink contrast —
+              and lets you combine multipage scores onto a single readable page.
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-3">
             <button
               type="button"
-              onClick={() => cameraInputRef.current?.click()}
+              onClick={() => triggerPhotoPicker('camera', { mode: 'append' })}
               className="min-h-[48px] px-5 rounded-xl bg-[#101E38] text-[#F7F6F2] text-sm font-medium inline-flex items-center gap-2 hover:bg-[#1A2D52] cursor-pointer"
             >
               <Camera className="w-4 h-4" />
-              <span>Scan Sheet Music</span>
+              <span>Take Photo of Music</span>
             </button>
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => triggerPhotoPicker('file', { mode: 'append' })}
               className="min-h-[48px] px-5 rounded-xl border border-[#DED9CE] bg-[#F7F6F2] text-[#101E38] text-sm font-medium inline-flex items-center gap-2 hover:bg-[#ECE9E0] cursor-pointer"
             >
-              <Upload className="w-4 h-4" />
-              <span>Upload Score Image</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                updateScoreField({
-                  title: 'Scale & Arpeggio Study',
-                  composer: 'Lesson Exercise',
-                  keySignature: 'C',
-                  timeSignature: '4/4',
-                  tempo: 96,
-                  abcNotation: STARTER_TEMPLATE_ABC,
-                });
-                setViewMode('edit');
-              }}
-              className="min-h-[48px] px-5 rounded-xl border border-[#DED9CE] text-[#4E5B73] text-sm font-medium hover:text-[#101E38] hover:bg-[#ECE9E0] cursor-pointer"
-            >
-              Start Blank Digital Score
+              <FileImage className="w-4 h-4" />
+              <span>Upload Music Photo</span>
             </button>
           </div>
         </div>
       )}
 
-      {/* Engraved View */}
-      {!isScanning && (hasScore || hasScan) && viewMode === 'engraved' && (
-        <div className="bg-[#FDFCF9] border border-[#DED9CE] rounded-2xl p-6 sm:p-8 space-y-6">
-          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#ECE9E0] pb-4">
-            <div className="space-y-1">
-              <h3 className="font-serif text-2xl font-semibold text-[#101E38]">
-                {score.title || page.title}
-              </h3>
+      {/* Formatted Sheet Music Reader View (Single or Multi-Sheet Continuous Stack) */}
+      {hasScan && (
+        <div className="bg-[#FDFCF9] border border-[#DED9CE] rounded-2xl p-4 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#ECE9E0] pb-3">
+            <div className="space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="font-serif text-xl sm:text-2xl font-semibold text-[#101E38]">
+                  {score.title || page.title}
+                </h3>
+                {sheets.length > 1 && (
+                  <span className="font-mono text-xs font-medium px-2.5 py-0.5 rounded-full bg-[#ECE9E0] text-[#9B6B2F] tabular-nums">
+                    {sheets.length} sheets merged
+                  </span>
+                )}
+              </div>
               <div className="flex flex-wrap items-center gap-2 text-xs text-[#4E5B73]">
                 {score.composer && (
                   <>
@@ -452,236 +575,124 @@ export const SheetMusicPage: React.FC<SheetMusicPageProps> = ({
                     <span aria-hidden="true">·</span>
                   </>
                 )}
-                <span>Key of {score.keySignature}</span>
-                <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums">{score.timeSignature}</span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums">♩ = {score.tempo}</span>
-                {score.transpose !== 0 && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-[#9B6B2F] font-medium">
-                      Transposed {score.transpose > 0 ? `+${score.transpose}` : score.transpose} st
-                    </span>
-                  </>
-                )}
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex items-center gap-1 border border-[#DED9CE] rounded-xl px-2 py-1 bg-[#F7F6F2]">
-                <span className="text-xs text-[#4E5B73] px-1">Transpose</span>
-                <button
-                  type="button"
-                  aria-label="Transpose down one semitone"
-                  onClick={() => updateScoreField({ transpose: Math.max(-12, score.transpose - 1) })}
-                  className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg hover:bg-[#ECE9E0] cursor-pointer"
-                >
-                  <Minus className="w-3.5 h-3.5" />
-                </button>
-                <span className="font-mono text-xs w-7 text-center tabular-nums">
-                  {score.transpose > 0 ? `+${score.transpose}` : score.transpose}
-                </span>
-                <button
-                  type="button"
-                  aria-label="Transpose up one semitone"
-                  onClick={() => updateScoreField({ transpose: Math.min(12, score.transpose + 1) })}
-                  className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg hover:bg-[#ECE9E0] cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={handleExportMusicXml}
-                disabled={!hasScore}
-                className="min-h-[44px] px-3.5 rounded-xl border border-[#DED9CE] bg-[#F7F6F2] text-xs font-medium text-[#101E38] hover:bg-[#ECE9E0] inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>MusicXML</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleExportAbc}
-                disabled={!hasScore}
-                className="min-h-[44px] px-3.5 rounded-xl border border-[#DED9CE] bg-[#F7F6F2] text-xs font-medium text-[#101E38] hover:bg-[#ECE9E0] inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>ABC</span>
-              </button>
-            </div>
+            {isUpdatingSheets && (
+              <span className="text-xs text-[#4E5B73] inline-flex items-center gap-1.5">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>Updating sheets…</span>
+              </span>
+            )}
           </div>
 
-          <EngravedScoreView
-            abcNotation={score.abcNotation}
-            transpose={score.transpose}
-            tempo={score.tempo}
-            timeSignature={score.timeSignature}
-            metronome={metronome}
-            showPlaybackButton
-          />
+          <div className="space-y-5">
+            {sheets.map((sheet, idx) => (
+              <div key={`${sheet.id}_${idx}`} className="space-y-2">
+                {/* Per-Sheet Action Strip (always shown when multi-sheet, subtle replace on single) */}
+                <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                  <span className="text-xs font-mono text-[#4E5B73] tabular-nums">
+                    {sheets.length > 1
+                      ? `Sheet ${idx + 1} of ${sheets.length}`
+                      : 'Formatted Sheet Music'}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {sheets.length > 1 && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={idx === 0 || isUpdatingSheets}
+                          onClick={() => void handleMoveSheet(idx, -1)}
+                          aria-label={`Move sheet ${idx + 1} up`}
+                          title="Move sheet earlier"
+                          className="min-h-[34px] min-w-[34px] rounded-lg border border-[#DED9CE] bg-[#F7F6F2] text-[#101E38] hover:bg-[#ECE9E0] disabled:opacity-30 flex items-center justify-center cursor-pointer"
+                        >
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === sheets.length - 1 || isUpdatingSheets}
+                          onClick={() => void handleMoveSheet(idx, 1)}
+                          aria-label={`Move sheet ${idx + 1} down`}
+                          title="Move sheet later"
+                          className="min-h-[34px] min-w-[34px] rounded-lg border border-[#DED9CE] bg-[#F7F6F2] text-[#101E38] hover:bg-[#ECE9E0] disabled:opacity-30 flex items-center justify-center cursor-pointer"
+                        >
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={isUpdatingSheets}
+                      onClick={() =>
+                        setPendingFormat({
+                          src: sheet.imageDataUrl,
+                          isObjectUrl: false,
+                          initialPreset: 'original',
+                          target: { mode: 'replace', index: idx },
+                        })
+                      }
+                      className="min-h-[34px] px-2.5 rounded-lg border border-[#DED9CE] bg-[#F7F6F2] text-xs font-medium text-[#101E38] hover:bg-[#ECE9E0] inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Crop className="w-3 h-3 text-[#9B6B2F]" />
+                      <span>Format</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isUpdatingSheets}
+                      onClick={() => triggerPhotoPicker('file', { mode: 'replace', index: idx })}
+                      className="min-h-[34px] px-2.5 rounded-lg border border-[#DED9CE] bg-[#F7F6F2] text-xs font-medium text-[#4E5B73] hover:text-[#101E38] hover:bg-[#ECE9E0] inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Upload className="w-3 h-3" />
+                      <span>Replace</span>
+                    </button>
+
+                    {sheets.length > 1 && (
+                      <button
+                        type="button"
+                        disabled={isUpdatingSheets}
+                        onClick={() => void handleRemoveSheet(idx)}
+                        aria-label={`Remove sheet ${idx + 1}`}
+                        title="Remove sheet from merged page"
+                        className="min-h-[34px] min-w-[34px] rounded-lg border border-[#DED9CE] bg-[#F7F6F2] text-[#4E5B73] hover:text-red-700 hover:bg-red-50 flex items-center justify-center disabled:opacity-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="w-full overflow-auto rounded-xl border border-[#ECE9E0] bg-white p-2 sm:p-4 flex justify-center">
+                  <img
+                    src={sheet.imageDataUrl}
+                    alt={`${score.title || page.title} — Sheet ${idx + 1}`}
+                    referrerPolicy="no-referrer"
+                    style={{
+                      width: `${zoomPercent}%`,
+                      maxWidth: zoomPercent <= 100 ? '100%' : 'none',
+                    }}
+                    className="h-auto object-contain rounded-lg shadow-xs transition-[width] duration-150"
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
 
           {score.practiceNotes && (
-            <div className="pt-4 border-t border-[#ECE9E0] space-y-1">
-              <h4 className="text-xs font-semibold text-[#4E5B73]">Practice &amp; Performance Notes</h4>
-              <p className="text-sm text-[#101E38] leading-relaxed">{score.practiceNotes}</p>
+            <div className="pt-3 border-t border-[#ECE9E0] space-y-1">
+              <h4 className="text-xs font-semibold text-[#4E5B73]">
+                Performance &amp; Reading Notes
+              </h4>
+              <p className="text-sm text-[#101E38] leading-relaxed whitespace-pre-wrap">
+                {score.practiceNotes}
+              </p>
             </div>
           )}
-        </div>
-      )}
-
-      {/* Interactive Digital Score Editor View */}
-      {!isScanning && (hasScore || hasScan) && viewMode === 'edit' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-6 bg-[#FDFCF9] border border-[#DED9CE] rounded-2xl p-5 sm:p-6 space-y-4">
-            <h3 className="font-serif text-lg font-semibold text-[#101E38]">
-              Edit Digital Score
-            </h3>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="space-y-1 text-xs font-medium text-[#4E5B73]">
-                <span>Piece Title</span>
-                <input
-                  type="text"
-                  value={score.title}
-                  maxLength={160}
-                  onChange={(e) => updateScoreField({ title: e.target.value })}
-                  className="w-full min-h-[42px] px-3 rounded-xl border border-[#DED9CE] bg-[#F7F6F2] text-sm text-[#101E38] focus:outline-none focus:border-[#101E38]"
-                />
-              </label>
-              <label className="space-y-1 text-xs font-medium text-[#4E5B73]">
-                <span>Composer</span>
-                <input
-                  type="text"
-                  value={score.composer}
-                  maxLength={120}
-                  onChange={(e) => updateScoreField({ composer: e.target.value })}
-                  className="w-full min-h-[42px] px-3 rounded-xl border border-[#DED9CE] bg-[#F7F6F2] text-sm text-[#101E38] focus:outline-none focus:border-[#101E38]"
-                />
-              </label>
-            </div>
-
-            <div className="grid grid-cols-3 gap-3">
-              <label className="space-y-1 text-xs font-medium text-[#4E5B73]">
-                <span>Key</span>
-                <select
-                  value={score.keySignature}
-                  onChange={(e) => updateScoreField({ keySignature: e.target.value })}
-                  className="w-full min-h-[42px] px-2.5 rounded-xl border border-[#DED9CE] bg-[#F7F6F2] text-sm text-[#101E38] focus:outline-none focus:border-[#101E38]"
-                >
-                  {KEY_SIGNATURES.map((k) => (
-                    <option key={k} value={k}>
-                      {k}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="space-y-1 text-xs font-medium text-[#4E5B73]">
-                <span>Meter</span>
-                <select
-                  value={score.timeSignature}
-                  onChange={(e) => updateScoreField({ timeSignature: e.target.value })}
-                  className="w-full min-h-[42px] px-2.5 rounded-xl border border-[#DED9CE] bg-[#F7F6F2] text-sm text-[#101E38] focus:outline-none focus:border-[#101E38]"
-                >
-                  {TIME_SIGNATURES.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="space-y-1 text-xs font-medium text-[#4E5B73]">
-                <span>Tempo (BPM)</span>
-                <input
-                  type="number"
-                  min={20}
-                  max={320}
-                  value={score.tempo}
-                  onChange={(e) =>
-                    updateScoreField({
-                      tempo: Math.min(320, Math.max(20, Number(e.target.value) || 96)),
-                    })
-                  }
-                  className="w-full min-h-[42px] px-3 rounded-xl border border-[#DED9CE] bg-[#F7F6F2] text-sm font-mono tabular-nums text-[#101E38] focus:outline-none focus:border-[#101E38]"
-                />
-              </label>
-            </div>
-
-            {/* Quick Notation Insert Bar */}
-            <div className="space-y-1.5">
-              <span className="text-xs font-medium text-[#4E5B73]">Quick Insert Notation</span>
-              <div className="flex flex-wrap gap-1.5">
-                {QUICK_NOTATION_TOKENS.map((item) => (
-                  <button
-                    key={item.label}
-                    type="button"
-                    onClick={() => insertNotationToken(item.token)}
-                    className="min-h-[36px] px-2.5 rounded-lg border border-[#DED9CE] bg-[#F7F6F2] text-xs font-mono text-[#101E38] hover:bg-[#ECE9E0] cursor-pointer"
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <label className="block space-y-1 text-xs font-medium text-[#4E5B73]">
-              <span>ABC Digital Score Notation</span>
-              <textarea
-                ref={abcEditorRef}
-                value={score.abcNotation}
-                onChange={(e) => updateScoreField({ abcNotation: e.target.value })}
-                rows={12}
-                spellCheck={false}
-                className="w-full font-mono text-xs sm:text-sm leading-relaxed p-3.5 rounded-xl border border-[#DED9CE] bg-[#F7F6F2] text-[#101E38] focus:outline-none focus:border-[#101E38]"
-              />
-            </label>
-
-            <label className="block space-y-1 text-xs font-medium text-[#4E5B73]">
-              <span>Practice Notes</span>
-              <textarea
-                value={score.practiceNotes}
-                onChange={(e) => updateScoreField({ practiceNotes: e.target.value })}
-                rows={3}
-                placeholder="Fingerings, dynamics, tricky bar transitions…"
-                className="w-full text-sm p-3 rounded-xl border border-[#DED9CE] bg-[#F7F6F2] text-[#101E38] focus:outline-none focus:border-[#101E38]"
-              />
-            </label>
-          </div>
-
-          <div className="lg:col-span-6 bg-[#FDFCF9] border border-[#DED9CE] rounded-2xl p-5 sm:p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-[#ECE9E0] pb-3">
-              <h3 className="font-serif text-lg font-semibold text-[#101E38]">Live Engraving</h3>
-              <span className="text-xs text-[#4E5B73]">Updates as you edit</span>
-            </div>
-            <EngravedScoreView
-              abcNotation={score.abcNotation}
-              transpose={score.transpose}
-              tempo={score.tempo}
-              timeSignature={score.timeSignature}
-              metronome={metronome}
-              showPlaybackButton
-              compact
-            />
-          </div>
-        </div>
-      )}
-
-      {/* Original Scanned Sheet Image View */}
-      {!isScanning && hasScan && viewMode === 'scan' && (
-        <div className="bg-[#FDFCF9] border border-[#DED9CE] rounded-2xl p-5 space-y-3">
-          <div className="flex items-center justify-between text-xs text-[#4E5B73]">
-            <span className="font-medium text-[#101E38]">Original Scanned Sheet Music</span>
-            <span>Available in Full-Screen Practice Mode</span>
-          </div>
-          <img
-            src={page.scanImageDataUrl}
-            alt={`Scanned sheet music for ${page.title}`}
-            referrerPolicy="no-referrer"
-            className="w-full rounded-xl border border-[#ECE9E0] bg-white object-contain max-h-[820px]"
-          />
         </div>
       )}
     </div>
