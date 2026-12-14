@@ -314,7 +314,7 @@ export const ScannedNotePage: React.FC<ScannedNotePageProps> = ({ page, onChange
                   onChange={(e) => onChange({ textContent: e.target.value })}
                   rows={12}
                   placeholder="Transcribed note text will appear here…"
-                  className="w-full min-h-[280px] bg-[#F7F6F2] border border-[#DED9CE] rounded-xl p-4 text-sm sm:text-base leading-relaxed text-[#101E38] focus:outline-none focus:border-[#101E38]"
+                  className="w-full min-h-[280px] bg-[#F7F6F2] border border-[#DED9CE] rounded-xl p-4 text-sm sm:text-base leading-relaxed text-[#101E38] whitespace-pre-wrap focus:outline-none focus:border-[#101E38]"
                 />
               </div>
 

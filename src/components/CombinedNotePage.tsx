@@ -349,11 +349,11 @@ export const CombinedNotePage: React.FC<CombinedNotePageProps> = ({ page, onChan
         }
       }
 
-      const transcribed = (result.transcribedText || '').trim();
-      const existingText = page.textContent.trim();
+      const transcribed = (result.transcribedText || '').replace(/^\n+|\n+$/g, '');
+      const existingText = page.textContent.replace(/^\n+|\n+$/g, '');
       let nextText = page.textContent;
-      if (transcribed) {
-        if (!existingText) {
+      if (transcribed.trim()) {
+        if (!existingText.trim()) {
           nextText = transcribed;
         } else if (!existingText.includes(transcribed)) {
           nextText = `${existingText}\n\n${transcribed}`;

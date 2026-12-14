@@ -451,7 +451,7 @@ const handwritingResponseSchema: Schema = {
     transcribedText: {
       type: Type.STRING,
       description:
-        'Clean, well-structured transcription of all handwritten or printed text using standard musical symbols (♯, ♭, ♮) and clear line breaks or bullet points.',
+        'Faithful plain-text transcription preserving the exact original document formatting: keep every line break (\\n), blank line (\\n\\n), indentation, list marker, numbering, and spatial grouping exactly as written on the page. Do not merge separate lines into paragraphs or add Markdown syntax (no ** or #). Use standard musical symbols (♯, ♭, ♮).',
     },
     diagrams: {
       type: Type.ARRAY,
@@ -495,7 +495,7 @@ const handwritingMistralSchema: MistralJsonSchemaSpec = {
       transcribedText: {
         type: 'string',
         description:
-          'Clean, well-structured transcription of all handwritten or printed text using standard musical symbols (♯, ♭, ♮) and clear line breaks or bullet points.',
+          'Faithful plain-text transcription preserving the exact original document formatting: keep every line break (\\n), blank line (\\n\\n), indentation, list marker, numbering, and spatial grouping exactly as written on the page. Do not merge separate lines into paragraphs or add Markdown syntax (no ** or #). Use standard musical symbols (♯, ♭, ♮).',
       },
       diagrams: {
         type: 'array',
@@ -573,6 +573,20 @@ const practiceMistralSchema: MistralJsonSchemaSpec = {
   },
 };
 
+/**
+ * Normalizes line endings in transcribed text while preserving every line break,
+ * blank line, and leading indentation from the original handwritten layout.
+ */
+export function normalizeTranscribedText(raw: string): string {
+  if (typeof raw !== 'string') return '';
+  let text = raw.replace(/\r\n?/g, '\n');
+  // Guard against models double-escaping newlines inside JSON string output
+  if (!text.includes('\n') && text.includes('\\n')) {
+    text = text.replace(/\\n/g, '\n').replace(/\\t/g, '  ');
+  }
+  return text.replace(/^\n+|\n+$/g, '');
+}
+
 export async function runHandwritingOcr(
   imageDataUrl: unknown,
   mode?: string
@@ -583,26 +597,33 @@ export async function runHandwritingOcr(
   }
 
   const isPencil = mode === 'pencil';
+  const formattingRules = [
+    'Strictly preserve the exact layout and formatting of the original document as plain text:',
+    'keep every line break (\\n) where a new line starts on the page, keep blank lines (\\n\\n) between separated sections or paragraphs, and preserve indentation (leading spaces), bullet markers, dashes, numbering, and alignment.',
+    'Do NOT reflow, join, or collapse separate handwritten lines into a single paragraph, and do NOT invent Markdown syntax (no #, **, or ```).',
+    'Preserve musical notation symbols (♯, ♭, ♮), chord symbols (e.g. G7, Cmaj7, F#m), tempo markings, bar numbers, and fingerings in their exact lines and positions.',
+  ].join(' ');
+
   const systemInstruction = isPencil
     ? [
         'You are an expert music educator and handwriting recognition engine.',
-        'Convert the handwritten Apple Pencil strokes into clean, accurate, editable text.',
-        'Preserve musical notation symbols (♯, ♭, ♮), chord symbols (e.g. G7, Cmaj7, F#m), tempo markings, bar numbers, fingerings, and bullet lists.',
-        'If the page contains any hand-drawn small diagrams (such as chord boxes, piano key markings, guitar fretboards, bowing arrows, rhythm diagrams, or mini music staves), list each one in `diagrams` with an accurate [ymin, xmin, ymax, xmax] bounding box on a 0-1000 coordinate scale and insert a clean reference like "[Diagram: Label]" in the transcribed text where it belongs.',
+        'Convert the handwritten Apple Pencil strokes into accurate, editable plain text.',
+        formattingRules,
+        'If the page contains any hand-drawn small diagrams (such as chord boxes, piano key markings, guitar fretboards, bowing arrows, rhythm diagrams, or mini music staves), list each one in `diagrams` with an accurate [ymin, xmin, ymax, xmax] bounding box on a 0-1000 coordinate scale and insert a clean reference like "[Diagram: Label]" on its own line where it appears on the page.',
       ].join(' ')
     : [
         'You are an expert music educator and intelligent OCR system specializing in handwritten and printed music lesson notes.',
         'Carefully read every word, annotation, marginalia, chord symbol, fingering, and practice tip in the scanned image.',
-        'Format the transcription cleanly with headings, bullet points, and proper musical symbols (♯, ♭, ♮).',
+        formattingRules,
         'Critically, identify any small diagrams, sketches, chord grids, piano hand-position drawings, fretboard diagrams, rhythm trees, or drawn staff fragments in the notes.',
         'For every detected diagram, provide its exact normalized bounding box [ymin, xmin, ymax, xmax] (integers 0 to 1000) so the app can crop and preserve the original drawing inline alongside the transcribed text.',
       ].join(' ');
 
   const userPrompt = isPencil
-    ? 'Interpret these Apple Pencil music lesson notes into structured text and identify any hand-drawn diagrams with bounding boxes.'
-    : 'Perform intelligent OCR on these scanned music lesson notes, transcribing all handwriting/text and detecting any small diagrams with exact [ymin, xmin, ymax, xmax] bounding boxes.';
+    ? 'Transcribe these Apple Pencil music lesson notes into plain text, preserving the exact original line breaks, blank lines, indentation, and list structure, and identify any hand-drawn diagrams with bounding boxes.'
+    : 'Transcribe all handwritten and printed text from these scanned music lesson notes while strictly preserving the exact original formatting (line breaks, blank lines, indentation, bullets, numbering, and layout), and detect any small diagrams with exact [ymin, xmin, ymax, xmax] bounding boxes.';
 
-  return runWithConfiguredProvider<HandwritingOcrResponse>(
+  const result = await runWithConfiguredProvider<HandwritingOcrResponse>(
     'handwriting',
     () =>
       callMistralVisionJson<HandwritingOcrResponse>(
@@ -619,6 +640,14 @@ export async function runHandwritingOcr(
         handwritingResponseSchema
       )
   );
+
+  return {
+    ...result,
+    data: {
+      ...result.data,
+      transcribedText: normalizeTranscribedText(result.data.transcribedText),
+    },
+  };
 }
 
 export async function runPracticeExtraction(
