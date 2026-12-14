@@ -31,12 +31,12 @@ export async function POST(request: Request): Promise<Response> {
       headers: { 'X-Folio-AI-Provider': provider },
     });
   } catch (err: unknown) {
+    const mapped = mapGeminiApiError(err, 'Handwriting OCR failed');
     metric('folio.ocr.handwriting.requests', 1, {
-      outcome: 'error',
+      outcome: mapped.status === 504 ? 'timeout' : 'error',
       mode: modeTag,
       provider: providerTag,
     });
-    const mapped = mapGeminiApiError(err, 'Handwriting OCR failed');
     return Response.json(mapped.body, { status: mapped.status });
   } finally {
     metric('folio.ocr.handwriting.duration_ms', performance.now() - startedAt, {

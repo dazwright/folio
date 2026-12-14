@@ -1,4 +1,5 @@
 import { GoogleGenAI, Type, ThinkingLevel, type Schema } from '@google/genai';
+import { getDeadline } from '@vercel/functions';
 import {
   callMistralTextJson,
   callMistralVisionJson,
@@ -15,6 +16,52 @@ export interface AiTaskResult<T> {
 }
 
 const OCR_MODEL = process.env.GEMINI_OCR_MODEL || 'gemini-4-hydrogen';
+const DEFAULT_HANDWRITING_TIMEOUT_MS = 55_000;
+const DEFAULT_PRACTICE_TIMEOUT_MS = 25_000;
+const DEADLINE_SAFETY_BUFFER_MS = 6_000;
+const MIN_ATTEMPT_BUDGET_MS = 8_000;
+
+function resolveThinkingLevel(): ThinkingLevel {
+  const raw = (process.env.GEMINI_OCR_THINKING_LEVEL || '').trim().toLowerCase();
+  if (raw === 'medium') return ThinkingLevel.MEDIUM;
+  if (raw === 'high') return ThinkingLevel.HIGH;
+  return ThinkingLevel.LOW;
+}
+
+function getConfiguredTimeoutMs(fallbackMs: number): number {
+  const parsed = Number.parseInt(process.env.GEMINI_REQUEST_TIMEOUT_MS || '', 10);
+  return Number.isFinite(parsed) && parsed >= 5_000 ? parsed : fallbackMs;
+}
+
+/**
+ * Computes the safe per-attempt timeout bounded by any active Vercel Function deadline,
+ * ensuring the handler aborts cleanly and returns JSON before Vercel kills it with a 504.
+ */
+export function computeBoundedTimeoutMs(preferredTimeoutMs: number): number {
+  const deadline = getDeadline();
+  if (!deadline) {
+    return preferredTimeoutMs;
+  }
+  const remainingMs = deadline.getTime() - Date.now() - DEADLINE_SAFETY_BUFFER_MS;
+  return Math.max(0, Math.min(preferredTimeoutMs, remainingMs));
+}
+
+export function isTimeoutError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; code?: string; message?: string; status?: number; cause?: unknown };
+  if (e.status === 504 || e.status === 408) return true;
+  if (e.name === 'AbortError' || e.name === 'TimeoutError' || e.name === 'RequestTimeoutError' || e.name === 'APIConnectionTimeoutError') {
+    return true;
+  }
+  if (e.code === 'ETIMEDOUT' || e.code === 'UND_ERR_HEADERS_TIMEOUT' || e.code === 'UND_ERR_BODY_TIMEOUT') {
+    return true;
+  }
+  const msg = (e.message || '').toLowerCase();
+  if (msg.includes('timed out') || msg.includes('timeout') || msg.includes('aborted')) {
+    return true;
+  }
+  return e.cause ? isTimeoutError(e.cause) : false;
+}
 
 let cachedClient: GoogleGenAI | null = null;
 
@@ -94,13 +141,19 @@ export function parseImageDataUrl(dataUrl: unknown): { mimeType: string; base64D
 
 /**
  * Executes a Gemini structured JSON generation request (text or multimodal) with
- * exponential backoff retry for transient network or 5xx errors.
+ * per-attempt HTTP/server timeouts, Vercel deadline awareness, and exponential backoff
+ * retry for transient network, timeout, or 5xx errors.
  */
 async function callGeminiJson<T>(
   contents: string | { parts: ({ inlineData: { mimeType: string; data: string } } | { text: string })[] },
   systemInstruction: string,
   responseSchema: Schema,
-  maxRetries = 2
+  options: {
+    maxRetries?: number;
+    timeoutMs?: number;
+    thinkingLevel?: ThinkingLevel;
+    label?: string;
+  } = {}
 ): Promise<T> {
   if (!isGeminiConfigured()) {
     throw new ServiceError(
@@ -109,9 +162,26 @@ async function callGeminiJson<T>(
     );
   }
 
+  const maxRetries = options.maxRetries ?? 2;
+  const preferredTimeoutMs = getConfiguredTimeoutMs(options.timeoutMs ?? DEFAULT_HANDWRITING_TIMEOUT_MS);
+  const thinkingLevel = options.thinkingLevel ?? resolveThinkingLevel();
+  const label = options.label ?? 'gemini';
+
   const ai = getAiClient();
   let lastError: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const attemptTimeoutMs = computeBoundedTimeoutMs(preferredTimeoutMs);
+    if (attemptTimeoutMs < MIN_ATTEMPT_BUDGET_MS) {
+      lastError =
+        lastError ??
+        new ServiceError(
+          504,
+          'Recognition timed out waiting for the AI service. Please try again.'
+        );
+      break;
+    }
+
+    const attemptStart = performance.now();
     try {
       const response = await ai.models.generateContent({
         model: OCR_MODEL,
@@ -120,7 +190,8 @@ async function callGeminiJson<T>(
           systemInstruction,
           responseMimeType: 'application/json',
           responseSchema,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+          thinkingConfig: { thinkingLevel },
+          httpOptions: { timeout: attemptTimeoutMs },
         },
       });
 
@@ -131,12 +202,25 @@ async function callGeminiJson<T>(
       return JSON.parse(rawText) as T;
     } catch (err: unknown) {
       lastError = err;
+      const elapsedMs = Math.round(performance.now() - attemptStart);
       const status = (err as { status?: number })?.status;
-      const isTransient = !status || status >= 500 || status === 429;
+      const timedOut = isTimeoutError(err);
+      const isTransient = timedOut || !status || status >= 500 || status === 429;
+      const errMsg = err instanceof Error ? err.message : String(err);
+
+      console.warn(
+        `[Folio Server] Gemini ${label} attempt ${attempt + 1}/${maxRetries + 1} failed after ${elapsedMs}ms (status=${status ?? 'none'}, timeout=${timedOut}): ${errMsg}`
+      );
+
       if (!isTransient || attempt === maxRetries) {
         break;
       }
-      await new Promise((resolve) => setTimeout(resolve, 600 * Math.pow(2, attempt)));
+
+      const backoffMs = Math.round(700 * Math.pow(2, attempt) + Math.random() * 300);
+      if (computeBoundedTimeoutMs(backoffMs + MIN_ATTEMPT_BUDGET_MS) < backoffMs + MIN_ATTEMPT_BUDGET_MS) {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, backoffMs));
     }
   }
   throw lastError;
@@ -156,7 +240,13 @@ function callGeminiVisionJson<T>(
       ],
     },
     systemInstruction,
-    responseSchema
+    responseSchema,
+    {
+      maxRetries: 2,
+      timeoutMs: DEFAULT_HANDWRITING_TIMEOUT_MS,
+      thinkingLevel: resolveThinkingLevel(),
+      label: 'handwriting',
+    }
   );
 }
 
@@ -235,6 +325,24 @@ export function mapGeminiApiError(
       body: {
         error:
           'Recognition quota temporarily reached. Please wait a moment or check your API key credits.',
+      },
+    };
+  }
+  if (isTimeoutError(err)) {
+    return {
+      status: 504,
+      body: {
+        error:
+          'Recognition timed out waiting for the AI service. Please try again in a moment.',
+      },
+    };
+  }
+  if (status === 503 || status === 529 || message.includes('UNAVAILABLE') || message.toLowerCase().includes('overloaded')) {
+    return {
+      status: 503,
+      body: {
+        error:
+          'Recognition service is temporarily busy. Please wait a moment and try again.',
       },
     };
   }
@@ -466,7 +574,13 @@ export async function runPracticeExtraction(
       callGeminiJson<PracticeExtractionResponse>(
         userPrompt,
         systemInstruction,
-        practiceExtractionSchema
+        practiceExtractionSchema,
+        {
+          maxRetries: 2,
+          timeoutMs: DEFAULT_PRACTICE_TIMEOUT_MS,
+          thinkingLevel: resolveThinkingLevel(),
+          label: 'practice',
+        }
       )
   );
 }

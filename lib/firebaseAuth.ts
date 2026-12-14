@@ -56,7 +56,9 @@ async function fetchGooglePublicCerts(forceRefresh = false): Promise<Record<stri
     return certCache.certs;
   }
 
-  const response = await fetch(GOOGLE_CERTS_URL);
+  const response = await fetch(GOOGLE_CERTS_URL, {
+    signal: AbortSignal.timeout(10_000),
+  });
   if (!response.ok) {
     throw new ServiceError(503, 'Unable to verify authentication keys right now. Please try again.');
   }

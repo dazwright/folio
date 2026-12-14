@@ -29,8 +29,11 @@ export async function POST(request: Request): Promise<Response> {
       headers: { 'X-Folio-AI-Provider': provider },
     });
   } catch (err: unknown) {
-    metric('folio.practice.extract.requests', 1, { outcome: 'error', provider: providerTag });
     const mapped = mapGeminiApiError(err, 'Practice item extraction failed');
+    metric('folio.practice.extract.requests', 1, {
+      outcome: mapped.status === 504 ? 'timeout' : 'error',
+      provider: providerTag,
+    });
     return Response.json(mapped.body, { status: mapped.status });
   } finally {
     metric('folio.practice.extract.duration_ms', performance.now() - startedAt, {

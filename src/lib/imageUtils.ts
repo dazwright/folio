@@ -52,7 +52,10 @@ function buildOcrAndStorageUrls(
   sourceWidth: number,
   sourceHeight: number
 ): { ocrDataUrl: string; storageDataUrl: string } {
-  const ocrDataUrl = renderSourceToJpeg(source, sourceWidth, sourceHeight, 1600, 0.88);
+  let ocrDataUrl = renderSourceToJpeg(source, sourceWidth, sourceHeight, 1600, 0.84);
+  if (ocrDataUrl.length > 1_800_000) {
+    ocrDataUrl = renderSourceToJpeg(source, sourceWidth, sourceHeight, 1360, 0.78);
+  }
   let storageDataUrl = renderSourceToJpeg(source, sourceWidth, sourceHeight, 1280, 0.78);
   if (storageDataUrl.length > 420000) {
     storageDataUrl = renderSourceToJpeg(source, sourceWidth, sourceHeight, 1024, 0.68);
