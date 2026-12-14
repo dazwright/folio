@@ -3,6 +3,7 @@ import express, { type Request, type Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
+import { requireFirebaseAuth } from './lib/firebaseAuth.js';
 import {
   mapGeminiApiError,
   runHandwritingOcr,
@@ -28,6 +29,7 @@ async function startServer(): Promise<void> {
 
   app.post('/api/ocr/handwriting', async (req: Request, res: Response) => {
     try {
+      await requireFirebaseAuth(req.headers.authorization);
       const { imageDataUrl, mode } = req.body as { imageDataUrl?: unknown; mode?: string };
       const result = await runHandwritingOcr(imageDataUrl, mode);
       res.json(result);
@@ -39,6 +41,7 @@ async function startServer(): Promise<void> {
 
   app.post('/api/ocr/sheet-music', async (req: Request, res: Response) => {
     try {
+      await requireFirebaseAuth(req.headers.authorization);
       const { imageDataUrl } = req.body as { imageDataUrl?: unknown };
       const result = await runSheetMusicOcr(imageDataUrl);
       res.json(result);
@@ -50,6 +53,7 @@ async function startServer(): Promise<void> {
 
   app.post('/api/practice/extract', async (req: Request, res: Response) => {
     try {
+      await requireFirebaseAuth(req.headers.authorization);
       const { lessonTitle, practiceNotes, existingItems } = req.body as {
         lessonTitle?: string;
         practiceNotes?: string;

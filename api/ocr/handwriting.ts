@@ -1,4 +1,5 @@
 import { metric } from '@vercel/functions';
+import { requireFirebaseAuth } from '../../lib/firebaseAuth.js';
 import { mapGeminiApiError, runHandwritingOcr } from '../../lib/geminiService.js';
 
 export async function POST(request: Request): Promise<Response> {
@@ -6,6 +7,8 @@ export async function POST(request: Request): Promise<Response> {
   let modeTag = 'scanned_note';
 
   try {
+    await requireFirebaseAuth(request.headers.get('authorization'));
+
     const body = (await request.json().catch(() => ({}))) as {
       imageDataUrl?: unknown;
       mode?: string;

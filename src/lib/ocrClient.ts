@@ -1,3 +1,5 @@
+import { auth } from './firebase';
+
 /**
  * Response contract returned by the server-side intelligent handwriting OCR endpoint.
  */
@@ -25,14 +27,31 @@ export interface SheetMusicOcrResult {
 }
 
 /**
- * Sends a JSON POST request to a Folio server OCR endpoint and throws a clear error message on failure.
+ * Sends an authenticated JSON POST request to a Folio server OCR endpoint with the signed-in
+ * user's Firebase ID token, automatically retrying once with a refreshed token on HTTP 401.
  */
 async function postRecognitionRequest<T>(endpoint: string, payload: Record<string, unknown>): Promise<T> {
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Please sign in to Folio before running recognition.');
+  }
+
+  const sendWithToken = async (forceRefresh: boolean): Promise<Response> => {
+    const idToken = await user.getIdToken(forceRefresh);
+    return fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(payload),
+    });
+  };
+
+  let response = await sendWithToken(false);
+  if (response.status === 401) {
+    response = await sendWithToken(true);
+  }
 
   const data = (await response.json().catch(() => ({}))) as { error?: string } & T;
   if (!response.ok) {

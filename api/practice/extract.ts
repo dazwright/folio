@@ -1,10 +1,13 @@
 import { metric } from '@vercel/functions';
+import { requireFirebaseAuth } from '../../lib/firebaseAuth.js';
 import { mapGeminiApiError, runPracticeExtraction } from '../../lib/geminiService.js';
 
 export async function POST(request: Request): Promise<Response> {
   const startedAt = performance.now();
 
   try {
+    await requireFirebaseAuth(request.headers.get('authorization'));
+
     const body = (await request.json().catch(() => ({}))) as {
       lessonTitle?: string;
       practiceNotes?: string;
