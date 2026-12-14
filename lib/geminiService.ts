@@ -1,4 +1,18 @@
 import { GoogleGenAI, Type, ThinkingLevel, type Schema } from '@google/genai';
+import {
+  callMistralTextJson,
+  callMistralVisionJson,
+  isMistralConfigured,
+  type MistralJsonSchemaSpec,
+} from './mistralService.js';
+
+export type AiProvider = 'gemini' | 'mistral';
+export type AiTask = 'handwriting' | 'sheet_music' | 'practice';
+
+export interface AiTaskResult<T> {
+  data: T;
+  provider: AiProvider;
+}
 
 const OCR_MODEL = process.env.GEMINI_OCR_MODEL || 'gemini-4-hydrogen';
 
@@ -11,6 +25,37 @@ function getAiClient(): GoogleGenAI {
     });
   }
   return cachedClient;
+}
+
+function isGeminiConfigured(): boolean {
+  return Boolean(process.env.GEMINI_API_KEY?.trim());
+}
+
+function normalizeProvider(raw: string | undefined): AiProvider | null {
+  const cleaned = (raw || '').trim().toLowerCase();
+  if (cleaned === 'mistral') return 'mistral';
+  if (cleaned === 'gemini') return 'gemini';
+  return null;
+}
+
+export function resolveAiProvider(task: AiTask): AiProvider {
+  const taskEnvKey: Record<AiTask, string> = {
+    handwriting: 'HANDWRITING_PROVIDER',
+    sheet_music: 'SHEET_MUSIC_PROVIDER',
+    practice: 'PRACTICE_PROVIDER',
+  };
+
+  const taskOverride = normalizeProvider(process.env[taskEnvKey[task]]);
+  if (taskOverride) return taskOverride;
+
+  const globalOverride = normalizeProvider(process.env.AI_PROVIDER);
+  if (globalOverride) return globalOverride;
+
+  return 'gemini';
+}
+
+function shouldFallbackToGemini(): boolean {
+  return (process.env.AI_FALLBACK_TO_GEMINI || 'true').trim().toLowerCase() !== 'false';
 }
 
 export class ServiceError extends Error {
@@ -68,7 +113,7 @@ async function callGeminiJson<T>(
   responseSchema: Schema,
   maxRetries = 2
 ): Promise<T> {
-  if (!process.env.GEMINI_API_KEY) {
+  if (!isGeminiConfigured()) {
     throw new ServiceError(
       500,
       'Recognition service is not configured. Please set the GEMINI_API_KEY environment variable.'
@@ -127,7 +172,52 @@ function callGeminiVisionJson<T>(
 }
 
 /**
- * Maps upstream Gemini API or validation failures into clean HTTP status + JSON payloads.
+ * Runs a task against the configured provider (Mistral or Gemini), with optional automatic
+ * fallback to Gemini if Mistral is unconfigured or fails.
+ */
+async function runWithConfiguredProvider<T>(
+  task: AiTask,
+  runMistral: () => Promise<T>,
+  runGemini: () => Promise<T>
+): Promise<AiTaskResult<T>> {
+  const preferred = resolveAiProvider(task);
+
+  if (preferred === 'mistral') {
+    if (isMistralConfigured()) {
+      try {
+        const data = await runMistral();
+        return { data, provider: 'mistral' };
+      } catch (err: unknown) {
+        if (shouldFallbackToGemini() && isGeminiConfigured()) {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.warn(`[Folio Server] Mistral failed for ${task} (${msg}); falling back to Gemini.`);
+          const data = await runGemini();
+          return { data, provider: 'gemini' };
+        }
+        throw err;
+      }
+    }
+
+    if (shouldFallbackToGemini() && isGeminiConfigured()) {
+      console.warn(
+        `[Folio Server] MISTRAL_API_KEY is not set for ${task}; falling back to Gemini.`
+      );
+      const data = await runGemini();
+      return { data, provider: 'gemini' };
+    }
+
+    throw new ServiceError(
+      500,
+      'Mistral recognition is selected but MISTRAL_API_KEY is not configured.'
+    );
+  }
+
+  const data = await runGemini();
+  return { data, provider: 'gemini' };
+}
+
+/**
+ * Maps upstream AI provider or validation failures into clean HTTP status + JSON payloads.
  */
 export function mapGeminiApiError(
   err: unknown,
@@ -141,12 +231,12 @@ export function mapGeminiApiError(
   const status = (err as { status?: number })?.status;
   console.error(`[Folio Server] ${fallbackLabel}:`, message);
 
-  if (status === 403 || status === 400 || message.includes('API_KEY_INVALID')) {
+  if (status === 401 || status === 403 || status === 400 || message.includes('API_KEY_INVALID')) {
     return {
       status: 400,
       body: {
         error:
-          'Recognition service could not authenticate. Please verify your GEMINI_API_KEY environment variable.',
+          'Recognition service could not authenticate. Please verify your AI provider API key environment variable.',
       },
     };
   }
@@ -155,7 +245,7 @@ export function mapGeminiApiError(
       status: 429,
       body: {
         error:
-          'Recognition quota temporarily reached. Please wait a moment or check your billing-enabled GEMINI_API_KEY.',
+          'Recognition quota temporarily reached. Please wait a moment or check your API key credits.',
       },
     };
   }
@@ -204,6 +294,45 @@ const handwritingResponseSchema: Schema = {
   required: ['suggestedTitle', 'transcribedText', 'diagrams'],
 };
 
+const handwritingMistralSchema: MistralJsonSchemaSpec = {
+  name: 'handwriting_ocr_result',
+  schema: {
+    type: 'object',
+    properties: {
+      suggestedTitle: {
+        type: 'string',
+        description: 'Concise 2-6 word title summarizing the music lesson note.',
+      },
+      transcribedText: {
+        type: 'string',
+        description:
+          'Clean, well-structured transcription of all handwritten or printed text using standard musical symbols (♯, ♭, ♮) and clear line breaks or bullet points.',
+      },
+      diagrams: {
+        type: 'array',
+        description:
+          'Small diagrams, sketches, chord charts, fretboard boxes, keyboard fingerings, bowing marks, rhythm diagrams, or drawn musical staves detected on the page.',
+        items: {
+          type: 'object',
+          properties: {
+            label: { type: 'string' },
+            description: { type: 'string' },
+            box_2d: {
+              type: 'array',
+              description: 'Normalized bounding box [ymin, xmin, ymax, xmax] from 0 to 1000.',
+              items: { type: 'integer' },
+            },
+          },
+          required: ['label', 'description', 'box_2d'],
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ['suggestedTitle', 'transcribedText', 'diagrams'],
+    additionalProperties: false,
+  },
+};
+
 const sheetMusicResponseSchema: Schema = {
   type: Type.OBJECT,
   properties: {
@@ -249,6 +378,32 @@ const sheetMusicResponseSchema: Schema = {
   ],
 };
 
+const sheetMusicMistralSchema: MistralJsonSchemaSpec = {
+  name: 'sheet_music_ocr_result',
+  schema: {
+    type: 'object',
+    properties: {
+      title: { type: 'string' },
+      composer: { type: 'string' },
+      keySignature: { type: 'string' },
+      timeSignature: { type: 'string' },
+      tempo: { type: 'integer' },
+      abcNotation: { type: 'string' },
+      practiceNotes: { type: 'string' },
+    },
+    required: [
+      'title',
+      'composer',
+      'keySignature',
+      'timeSignature',
+      'tempo',
+      'abcNotation',
+      'practiceNotes',
+    ],
+    additionalProperties: false,
+  },
+};
+
 const practiceExtractionSchema: Schema = {
   type: Type.OBJECT,
   properties: {
@@ -277,10 +432,33 @@ const practiceExtractionSchema: Schema = {
   required: ['items'],
 };
 
+const practiceMistralSchema: MistralJsonSchemaSpec = {
+  name: 'practice_extraction_result',
+  schema: {
+    type: 'object',
+    properties: {
+      items: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            text: { type: 'string' },
+            targetBpm: { type: 'integer' },
+          },
+          required: ['text', 'targetBpm'],
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ['items'],
+    additionalProperties: false,
+  },
+};
+
 export async function runHandwritingOcr(
   imageDataUrl: unknown,
   mode?: string
-): Promise<HandwritingOcrResponse> {
+): Promise<AiTaskResult<HandwritingOcrResponse>> {
   const parsedImage = parseImageDataUrl(imageDataUrl);
   if (!parsedImage) {
     throw new ServiceError(400, 'Please provide a valid PNG, JPEG, or WebP image.');
@@ -306,15 +484,28 @@ export async function runHandwritingOcr(
     ? 'Interpret these Apple Pencil music lesson notes into structured text and identify any hand-drawn diagrams with bounding boxes.'
     : 'Perform intelligent OCR on these scanned music lesson notes, transcribing all handwriting/text and detecting any small diagrams with exact [ymin, xmin, ymax, xmax] bounding boxes.';
 
-  return callGeminiVisionJson<HandwritingOcrResponse>(
-    parsedImage,
-    systemInstruction,
-    userPrompt,
-    handwritingResponseSchema
+  return runWithConfiguredProvider<HandwritingOcrResponse>(
+    'handwriting',
+    () =>
+      callMistralVisionJson<HandwritingOcrResponse>(
+        parsedImage,
+        systemInstruction,
+        userPrompt,
+        handwritingMistralSchema
+      ),
+    () =>
+      callGeminiVisionJson<HandwritingOcrResponse>(
+        parsedImage,
+        systemInstruction,
+        userPrompt,
+        handwritingResponseSchema
+      )
   );
 }
 
-export async function runSheetMusicOcr(imageDataUrl: unknown): Promise<SheetMusicOcrResponse> {
+export async function runSheetMusicOcr(
+  imageDataUrl: unknown
+): Promise<AiTaskResult<SheetMusicOcrResponse>> {
   const parsedImage = parseImageDataUrl(imageDataUrl);
   if (!parsedImage) {
     throw new ServiceError(400, 'Please provide a valid sheet music image (PNG, JPEG, or WebP).');
@@ -333,11 +524,22 @@ export async function runSheetMusicOcr(imageDataUrl: unknown): Promise<SheetMusi
   const userPrompt =
     'Transcribe this scanned sheet music page into editable ABC notation along with title, composer, key signature, time signature, tempo, and brief practice notes.';
 
-  return callGeminiVisionJson<SheetMusicOcrResponse>(
-    parsedImage,
-    systemInstruction,
-    userPrompt,
-    sheetMusicResponseSchema
+  return runWithConfiguredProvider<SheetMusicOcrResponse>(
+    'sheet_music',
+    () =>
+      callMistralVisionJson<SheetMusicOcrResponse>(
+        parsedImage,
+        systemInstruction,
+        userPrompt,
+        sheetMusicMistralSchema
+      ),
+    () =>
+      callGeminiVisionJson<SheetMusicOcrResponse>(
+        parsedImage,
+        systemInstruction,
+        userPrompt,
+        sheetMusicResponseSchema
+      )
   );
 }
 
@@ -345,7 +547,7 @@ export async function runPracticeExtraction(
   lessonTitle?: string,
   practiceNotes?: string,
   existingItems?: string[]
-): Promise<PracticeExtractionResponse> {
+): Promise<AiTaskResult<PracticeExtractionResponse>> {
   const cleanedNotes = typeof practiceNotes === 'string' ? practiceNotes.trim() : '';
   if (!cleanedNotes) {
     throw new ServiceError(400, 'Please write some practice notes before generating items.');
@@ -374,9 +576,19 @@ export async function runPracticeExtraction(
       : 'Master Practice List is currently empty.',
   ].join('\n');
 
-  return callGeminiJson<PracticeExtractionResponse>(
-    userPrompt,
-    systemInstruction,
-    practiceExtractionSchema
+  return runWithConfiguredProvider<PracticeExtractionResponse>(
+    'practice',
+    () =>
+      callMistralTextJson<PracticeExtractionResponse>(
+        userPrompt,
+        systemInstruction,
+        practiceMistralSchema
+      ),
+    () =>
+      callGeminiJson<PracticeExtractionResponse>(
+        userPrompt,
+        systemInstruction,
+        practiceExtractionSchema
+      )
   );
 }

@@ -31,8 +31,9 @@ async function startServer(): Promise<void> {
     try {
       await requireFirebaseAuth(req.headers.authorization);
       const { imageDataUrl, mode } = req.body as { imageDataUrl?: unknown; mode?: string };
-      const result = await runHandwritingOcr(imageDataUrl, mode);
-      res.json(result);
+      const { data, provider } = await runHandwritingOcr(imageDataUrl, mode);
+      res.setHeader('X-Folio-AI-Provider', provider);
+      res.json(data);
     } catch (err: unknown) {
       const mapped = mapGeminiApiError(err, 'Handwriting OCR failed');
       res.status(mapped.status).json(mapped.body);
@@ -43,8 +44,9 @@ async function startServer(): Promise<void> {
     try {
       await requireFirebaseAuth(req.headers.authorization);
       const { imageDataUrl } = req.body as { imageDataUrl?: unknown };
-      const result = await runSheetMusicOcr(imageDataUrl);
-      res.json(result);
+      const { data, provider } = await runSheetMusicOcr(imageDataUrl);
+      res.setHeader('X-Folio-AI-Provider', provider);
+      res.json(data);
     } catch (err: unknown) {
       const mapped = mapGeminiApiError(err, 'Sheet music recognition failed');
       res.status(mapped.status).json(mapped.body);
@@ -59,8 +61,13 @@ async function startServer(): Promise<void> {
         practiceNotes?: string;
         existingItems?: string[];
       };
-      const result = await runPracticeExtraction(lessonTitle, practiceNotes, existingItems);
-      res.json(result);
+      const { data, provider } = await runPracticeExtraction(
+        lessonTitle,
+        practiceNotes,
+        existingItems
+      );
+      res.setHeader('X-Folio-AI-Provider', provider);
+      res.json(data);
     } catch (err: unknown) {
       const mapped = mapGeminiApiError(err, 'Practice item extraction failed');
       res.status(mapped.status).json(mapped.body);
