@@ -18,16 +18,16 @@ export async function POST(request: Request): Promise<Response> {
       practiceNotes?: string;
       existingItems?: string[];
     };
-    const { data, provider } = await runPracticeExtraction(
+    const { data, provider, model } = await runPracticeExtraction(
       body.lessonTitle,
       body.practiceNotes,
       body.existingItems
     );
     providerTag = provider;
     metric('folio.practice.extract.requests', 1, { outcome: 'success', provider: providerTag });
-    return Response.json(data, {
-      headers: { 'X-Folio-AI-Provider': provider },
-    });
+    const headers: Record<string, string> = { 'X-Folio-AI-Provider': provider };
+    if (model) headers['X-Folio-AI-Model'] = model;
+    return Response.json(data, { headers });
   } catch (err: unknown) {
     const mapped = mapGeminiApiError(err, 'Practice item extraction failed');
     metric('folio.practice.extract.requests', 1, {

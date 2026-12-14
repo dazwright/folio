@@ -20,16 +20,16 @@ export async function POST(request: Request): Promise<Response> {
     };
     modeTag = body.mode === 'pencil' ? 'pencil' : 'scanned_note';
 
-    const { data, provider } = await runHandwritingOcr(body.imageDataUrl, body.mode);
+    const { data, provider, model } = await runHandwritingOcr(body.imageDataUrl, body.mode);
     providerTag = provider;
     metric('folio.ocr.handwriting.requests', 1, {
       outcome: 'success',
       mode: modeTag,
       provider: providerTag,
     });
-    return Response.json(data, {
-      headers: { 'X-Folio-AI-Provider': provider },
-    });
+    const headers: Record<string, string> = { 'X-Folio-AI-Provider': provider };
+    if (model) headers['X-Folio-AI-Model'] = model;
+    return Response.json(data, { headers });
   } catch (err: unknown) {
     const mapped = mapGeminiApiError(err, 'Handwriting OCR failed');
     metric('folio.ocr.handwriting.requests', 1, {

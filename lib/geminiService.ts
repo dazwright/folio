@@ -13,13 +13,59 @@ export type AiTask = 'handwriting' | 'practice';
 export interface AiTaskResult<T> {
   data: T;
   provider: AiProvider;
+  model?: string;
 }
 
-const OCR_MODEL = process.env.GEMINI_OCR_MODEL || 'gemini-4-hydrogen';
-const DEFAULT_HANDWRITING_TIMEOUT_MS = 55_000;
-const DEFAULT_PRACTICE_TIMEOUT_MS = 25_000;
+const DEFAULT_OCR_MODEL = 'gemini-4-hydrogen';
+const DEFAULT_FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+const PRIMARY_HANDWRITING_TIMEOUT_MS = 18_000;
+const FALLBACK_HANDWRITING_TIMEOUT_MS = 35_000;
+const PRIMARY_PRACTICE_TIMEOUT_MS = 12_000;
+const FALLBACK_PRACTICE_TIMEOUT_MS = 20_000;
 const DEADLINE_SAFETY_BUFFER_MS = 6_000;
-const MIN_ATTEMPT_BUDGET_MS = 8_000;
+const MIN_ATTEMPT_BUDGET_MS = 6_000;
+const MODEL_CONGESTION_COOLDOWN_MS = 120_000;
+
+/**
+ * Best-effort per-instance cooldown map so warm serverless instances skip a recently
+ * overloaded model (503/504/429) for 2 minutes before probing it again.
+ */
+const congestedModelUntil = new Map<string, number>();
+
+function resolveGeminiModelChain(): string[] {
+  const primary = (process.env.GEMINI_OCR_MODEL || DEFAULT_OCR_MODEL).trim() || DEFAULT_OCR_MODEL;
+  const rawFallbacks = process.env.GEMINI_OCR_FALLBACK_MODELS;
+  const fallbacks =
+    rawFallbacks !== undefined
+      ? rawFallbacks
+          .split(',')
+          .map((m) => m.trim())
+          .filter(Boolean)
+      : DEFAULT_FALLBACK_MODELS;
+
+  const deduped: string[] = [];
+  for (const model of [primary, ...fallbacks]) {
+    if (model && !deduped.includes(model)) {
+      deduped.push(model);
+    }
+  }
+
+  const now = Date.now();
+  const healthy: string[] = [];
+  const coolingDown: string[] = [];
+  for (const model of deduped) {
+    const until = congestedModelUntil.get(model) ?? 0;
+    if (until > now) {
+      coolingDown.push(model);
+    } else {
+      if (until > 0) congestedModelUntil.delete(model);
+      healthy.push(model);
+    }
+  }
+
+  // Always keep cooling-down models at the tail so they are still tried if all healthy ones fail.
+  return [...healthy, ...coolingDown];
+}
 
 function resolveThinkingLevel(): ThinkingLevel {
   const raw = (process.env.GEMINI_OCR_THINKING_LEVEL || '').trim().toLowerCase();
@@ -139,22 +185,38 @@ export function parseImageDataUrl(dataUrl: unknown): { mimeType: string; base64D
   return { mimeType, base64Data: match[2] };
 }
 
+function isFailoverEligibleError(err: unknown): boolean {
+  if (isTimeoutError(err)) return true;
+  const status = (err as { status?: number })?.status;
+  if (!status || status >= 500 || status === 429 || status === 404) {
+    return true;
+  }
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    msg.includes('unavailable') ||
+    msg.includes('high demand') ||
+    msg.includes('overloaded') ||
+    msg.includes('deadline') ||
+    msg.includes('resource_exhausted')
+  );
+}
+
 /**
- * Executes a Gemini structured JSON generation request (text or multimodal) with
- * per-attempt HTTP/server timeouts, Vercel deadline awareness, and exponential backoff
- * retry for transient network, timeout, or 5xx errors.
+ * Executes a Gemini structured JSON generation request across an ordered model fallback chain.
+ * On 503 high demand, 504 deadline exceeded, 429 quota, or timeout, fails over immediately to
+ * the next healthy model instead of repeatedly retrying an overloaded model.
  */
 async function callGeminiJson<T>(
   contents: string | { parts: ({ inlineData: { mimeType: string; data: string } } | { text: string })[] },
   systemInstruction: string,
   responseSchema: Schema,
   options: {
-    maxRetries?: number;
-    timeoutMs?: number;
+    primaryTimeoutMs?: number;
+    fallbackTimeoutMs?: number;
     thinkingLevel?: ThinkingLevel;
     label?: string;
   } = {}
-): Promise<T> {
+): Promise<{ data: T; model: string }> {
   if (!isGeminiConfigured()) {
     throw new ServiceError(
       500,
@@ -162,67 +224,97 @@ async function callGeminiJson<T>(
     );
   }
 
-  const maxRetries = options.maxRetries ?? 2;
-  const preferredTimeoutMs = getConfiguredTimeoutMs(options.timeoutMs ?? DEFAULT_HANDWRITING_TIMEOUT_MS);
+  const models = resolveGeminiModelChain();
+  const primaryTimeoutMs = getConfiguredTimeoutMs(
+    options.primaryTimeoutMs ?? PRIMARY_HANDWRITING_TIMEOUT_MS
+  );
+  const fallbackTimeoutMs = getConfiguredTimeoutMs(
+    options.fallbackTimeoutMs ?? FALLBACK_HANDWRITING_TIMEOUT_MS
+  );
   const thinkingLevel = options.thinkingLevel ?? resolveThinkingLevel();
   const label = options.label ?? 'gemini';
 
   const ai = getAiClient();
   let lastError: unknown;
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    const attemptTimeoutMs = computeBoundedTimeoutMs(preferredTimeoutMs);
-    if (attemptTimeoutMs < MIN_ATTEMPT_BUDGET_MS) {
-      lastError =
-        lastError ??
-        new ServiceError(
-          504,
-          'Recognition timed out waiting for the AI service. Please try again.'
+
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    const hasNextModel = i < models.length - 1;
+    // Give the last fallback model one retry on transient error; earlier models fail over immediately.
+    const maxAttemptsForModel = hasNextModel ? 1 : 2;
+    const preferredTimeoutMs = i === 0 && hasNextModel ? primaryTimeoutMs : fallbackTimeoutMs;
+
+    for (let attempt = 0; attempt < maxAttemptsForModel; attempt++) {
+      const attemptTimeoutMs = computeBoundedTimeoutMs(preferredTimeoutMs);
+      if (attemptTimeoutMs < MIN_ATTEMPT_BUDGET_MS) {
+        lastError =
+          lastError ??
+          new ServiceError(
+            504,
+            'Recognition timed out waiting for the AI service. Please try again.'
+          );
+        throw lastError;
+      }
+
+      const attemptStart = performance.now();
+      try {
+        const response = await ai.models.generateContent({
+          model,
+          contents,
+          config: {
+            systemInstruction,
+            responseMimeType: 'application/json',
+            responseSchema,
+            thinkingConfig: { thinkingLevel },
+            httpOptions: { timeout: attemptTimeoutMs },
+          },
+        });
+
+        const rawText = (response.text ?? '').trim();
+        if (!rawText) {
+          throw new Error('Empty response returned from Gemini service.');
+        }
+        congestedModelUntil.delete(model);
+        if (i > 0) {
+          console.info(
+            `[Folio Server] Gemini ${label} succeeded via fallback model ${model} in ${Math.round(performance.now() - attemptStart)}ms.`
+          );
+        }
+        return { data: JSON.parse(rawText) as T, model };
+      } catch (err: unknown) {
+        lastError = err;
+        const elapsedMs = Math.round(performance.now() - attemptStart);
+        const status = (err as { status?: number })?.status;
+        const timedOut = isTimeoutError(err);
+        const canFailover = isFailoverEligibleError(err);
+        const errMsg = err instanceof Error ? err.message : String(err);
+
+        console.warn(
+          `[Folio Server] Gemini ${label} (${model}) attempt ${attempt + 1}/${maxAttemptsForModel} failed after ${elapsedMs}ms (status=${status ?? 'none'}, timeout=${timedOut}): ${errMsg}`
         );
-      break;
-    }
 
-    const attemptStart = performance.now();
-    try {
-      const response = await ai.models.generateContent({
-        model: OCR_MODEL,
-        contents,
-        config: {
-          systemInstruction,
-          responseMimeType: 'application/json',
-          responseSchema,
-          thinkingConfig: { thinkingLevel },
-          httpOptions: { timeout: attemptTimeoutMs },
-        },
-      });
+        if (!canFailover) {
+          throw err;
+        }
 
-      const rawText = (response.text ?? '').trim();
-      if (!rawText) {
-        throw new Error('Empty response returned from Gemini service.');
+        if (timedOut || status === 503 || status === 504 || status === 429 || status === 529) {
+          congestedModelUntil.set(model, Date.now() + MODEL_CONGESTION_COOLDOWN_MS);
+        }
+
+        if (attempt + 1 < maxAttemptsForModel) {
+          const backoffMs = Math.round(700 * Math.pow(2, attempt) + Math.random() * 300);
+          if (
+            computeBoundedTimeoutMs(backoffMs + MIN_ATTEMPT_BUDGET_MS) <
+            backoffMs + MIN_ATTEMPT_BUDGET_MS
+          ) {
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, backoffMs));
+        }
       }
-      return JSON.parse(rawText) as T;
-    } catch (err: unknown) {
-      lastError = err;
-      const elapsedMs = Math.round(performance.now() - attemptStart);
-      const status = (err as { status?: number })?.status;
-      const timedOut = isTimeoutError(err);
-      const isTransient = timedOut || !status || status >= 500 || status === 429;
-      const errMsg = err instanceof Error ? err.message : String(err);
-
-      console.warn(
-        `[Folio Server] Gemini ${label} attempt ${attempt + 1}/${maxRetries + 1} failed after ${elapsedMs}ms (status=${status ?? 'none'}, timeout=${timedOut}): ${errMsg}`
-      );
-
-      if (!isTransient || attempt === maxRetries) {
-        break;
-      }
-
-      const backoffMs = Math.round(700 * Math.pow(2, attempt) + Math.random() * 300);
-      if (computeBoundedTimeoutMs(backoffMs + MIN_ATTEMPT_BUDGET_MS) < backoffMs + MIN_ATTEMPT_BUDGET_MS) {
-        break;
-      }
-      await new Promise((resolve) => setTimeout(resolve, backoffMs));
     }
   }
+
   throw lastError;
 }
 
@@ -231,7 +323,7 @@ function callGeminiVisionJson<T>(
   systemInstruction: string,
   userPrompt: string,
   responseSchema: Schema
-): Promise<T> {
+): Promise<{ data: T; model: string }> {
   return callGeminiJson<T>(
     {
       parts: [
@@ -242,8 +334,8 @@ function callGeminiVisionJson<T>(
     systemInstruction,
     responseSchema,
     {
-      maxRetries: 2,
-      timeoutMs: DEFAULT_HANDWRITING_TIMEOUT_MS,
+      primaryTimeoutMs: PRIMARY_HANDWRITING_TIMEOUT_MS,
+      fallbackTimeoutMs: FALLBACK_HANDWRITING_TIMEOUT_MS,
       thinkingLevel: resolveThinkingLevel(),
       label: 'handwriting',
     }
@@ -257,7 +349,7 @@ function callGeminiVisionJson<T>(
 async function runWithConfiguredProvider<T>(
   task: AiTask,
   runMistral: () => Promise<T>,
-  runGemini: () => Promise<T>
+  runGemini: () => Promise<{ data: T; model: string }>
 ): Promise<AiTaskResult<T>> {
   const preferred = resolveAiProvider(task);
 
@@ -270,8 +362,8 @@ async function runWithConfiguredProvider<T>(
         if (shouldFallbackToGemini() && isGeminiConfigured()) {
           const msg = err instanceof Error ? err.message : String(err);
           console.warn(`[Folio Server] Mistral failed for ${task} (${msg}); falling back to Gemini.`);
-          const data = await runGemini();
-          return { data, provider: 'gemini' };
+          const { data, model } = await runGemini();
+          return { data, provider: 'gemini', model };
         }
         throw err;
       }
@@ -281,8 +373,8 @@ async function runWithConfiguredProvider<T>(
       console.warn(
         `[Folio Server] MISTRAL_API_KEY is not set for ${task}; falling back to Gemini.`
       );
-      const data = await runGemini();
-      return { data, provider: 'gemini' };
+      const { data, model } = await runGemini();
+      return { data, provider: 'gemini', model };
     }
 
     throw new ServiceError(
@@ -291,8 +383,8 @@ async function runWithConfiguredProvider<T>(
     );
   }
 
-  const data = await runGemini();
-  return { data, provider: 'gemini' };
+  const { data, model } = await runGemini();
+  return { data, provider: 'gemini', model };
 }
 
 /**
@@ -576,8 +668,8 @@ export async function runPracticeExtraction(
         systemInstruction,
         practiceExtractionSchema,
         {
-          maxRetries: 2,
-          timeoutMs: DEFAULT_PRACTICE_TIMEOUT_MS,
+          primaryTimeoutMs: PRIMARY_PRACTICE_TIMEOUT_MS,
+          fallbackTimeoutMs: FALLBACK_PRACTICE_TIMEOUT_MS,
           thinkingLevel: resolveThinkingLevel(),
           label: 'practice',
         }
