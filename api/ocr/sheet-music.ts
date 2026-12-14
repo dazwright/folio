@@ -1,0 +1,21 @@
+import { metric } from '@vercel/functions';
+import { mapGeminiApiError, runSheetMusicOcr } from '../../lib/geminiService.js';
+
+export async function POST(request: Request): Promise<Response> {
+  const startedAt = performance.now();
+
+  try {
+    const body = (await request.json().catch(() => ({}))) as {
+      imageDataUrl?: unknown;
+    };
+    const result = await runSheetMusicOcr(body.imageDataUrl);
+    metric('folio.ocr.sheet_music.requests', 1, { outcome: 'success' });
+    return Response.json(result);
+  } catch (err: unknown) {
+    metric('folio.ocr.sheet_music.requests', 1, { outcome: 'error' });
+    const mapped = mapGeminiApiError(err, 'Sheet music recognition failed');
+    return Response.json(mapped.body, { status: mapped.status });
+  } finally {
+    metric('folio.ocr.sheet_music.duration_ms', performance.now() - startedAt);
+  }
+}

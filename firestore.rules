@@ -1,0 +1,510 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny all paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Global Helpers ---
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwnerUid(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    // --- Validation Blueprints (Synchronized with firebase-blueprint.json) ---
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'nextLessonNumber',
+          'defaultInstrument',
+          'seededSample',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'nextLessonNumber',
+          'defaultInstrument',
+          'seededSample',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.nextLessonNumber is int
+        && data.nextLessonNumber >= 1
+        && data.nextLessonNumber <= 100000
+        && data.defaultInstrument is string
+        && data.defaultInstrument.size() <= 80
+        && data.seededSample is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLesson(data, lessonId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'sequenceNumber',
+          'title',
+          'instrument',
+          'summary',
+          'searchText',
+          'pageCount',
+          'sheetMusicCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'sequenceNumber',
+          'title',
+          'instrument',
+          'summary',
+          'practiceNotes',
+          'searchText',
+          'pageCount',
+          'sheetMusicCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == lessonId
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.sequenceNumber is int
+        && data.sequenceNumber >= 1
+        && data.sequenceNumber <= 100000
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 160
+        && data.instrument is string
+        && data.instrument.size() <= 80
+        && data.summary is string
+        && data.summary.size() <= 400
+        && (!('practiceNotes' in data) || (data.practiceNotes is string && data.practiceNotes.size() <= 8000))
+        && data.searchText is string
+        && data.searchText.size() <= 12000
+        && data.pageCount is int
+        && data.pageCount >= 0
+        && data.pageCount <= 500
+        && data.sheetMusicCount is int
+        && data.sheetMusicCount >= 0
+        && data.sheetMusicCount <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidScoreData(scoreData) {
+      return scoreData is map
+        && scoreData.keys().hasAll([
+          'title',
+          'composer',
+          'keySignature',
+          'timeSignature',
+          'tempo',
+          'abcNotation',
+          'transpose',
+          'practiceNotes'
+        ])
+        && scoreData.keys().hasOnly([
+          'title',
+          'composer',
+          'keySignature',
+          'timeSignature',
+          'tempo',
+          'abcNotation',
+          'transpose',
+          'practiceNotes'
+        ])
+        && scoreData.title is string
+        && scoreData.title.size() <= 160
+        && scoreData.composer is string
+        && scoreData.composer.size() <= 120
+        && scoreData.keySignature is string
+        && scoreData.keySignature.size() <= 24
+        && scoreData.timeSignature is string
+        && scoreData.timeSignature.size() <= 16
+        && scoreData.tempo is int
+        && scoreData.tempo >= 20
+        && scoreData.tempo <= 320
+        && scoreData.abcNotation is string
+        && scoreData.abcNotation.size() <= 30000
+        && scoreData.transpose is int
+        && scoreData.transpose >= -12
+        && scoreData.transpose <= 12
+        && scoreData.practiceNotes is string
+        && scoreData.practiceNotes.size() <= 4000;
+    }
+
+    function isValidInkStroke(stroke) {
+      return stroke is map
+        && stroke.keys().hasAll(['id', 'color', 'width', 'tool', 'points'])
+        && stroke.keys().hasOnly(['id', 'color', 'width', 'tool', 'points'])
+        && stroke.id is string
+        && stroke.id.size() >= 1
+        && stroke.id.size() <= 64
+        && stroke.color is string
+        && stroke.color.size() >= 3
+        && stroke.color.size() <= 32
+        && stroke.width is number
+        && stroke.width >= 0.5
+        && stroke.width <= 60
+        && stroke.tool in ['pen', 'highlighter']
+        && stroke.points is list
+        && stroke.points.size() >= 1
+        && stroke.points.size() <= 1500
+        && stroke.points[0] is map;
+    }
+
+    function isValidDiagram(diagram) {
+      return diagram is map
+        && diagram.keys().hasAll(['id', 'label', 'description', 'imageDataUrl', 'bbox'])
+        && diagram.keys().hasOnly(['id', 'label', 'description', 'imageDataUrl', 'bbox'])
+        && diagram.id is string
+        && diagram.id.size() >= 1
+        && diagram.id.size() <= 64
+        && diagram.label is string
+        && diagram.label.size() <= 140
+        && diagram.description is string
+        && diagram.description.size() <= 600
+        && diagram.imageDataUrl is string
+        && diagram.imageDataUrl.size() <= 140000
+        && diagram.bbox is list
+        && diagram.bbox.size() == 4
+        && diagram.bbox[0] is number;
+    }
+
+    function isValidLessonPage(data, lessonId, pageId) {
+      return data.keys().hasAll([
+          'id',
+          'lessonId',
+          'ownerId',
+          'pageNumber',
+          'title',
+          'pageType',
+          'textContent',
+          'paperStyle',
+          'inkStrokes',
+          'scanImageDataUrl',
+          'diagrams',
+          'scoreData',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'lessonId',
+          'ownerId',
+          'pageNumber',
+          'title',
+          'pageType',
+          'textContent',
+          'paperStyle',
+          'inkStrokes',
+          'scanImageDataUrl',
+          'diagrams',
+          'scoreData',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == pageId
+        && isValidId(data.lessonId)
+        && data.lessonId == lessonId
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.pageNumber is int
+        && data.pageNumber >= 1
+        && data.pageNumber <= 500
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 160
+        && data.pageType in ['typed', 'pencil', 'scanned_note', 'sheet_music']
+        && data.textContent is string
+        && data.textContent.size() <= 60000
+        && data.paperStyle in ['blank', 'lined', 'grid', 'staff']
+        && data.inkStrokes is list
+        && data.inkStrokes.size() <= 800
+        && (data.inkStrokes.size() == 0 || isValidInkStroke(data.inkStrokes[0]))
+        && data.scanImageDataUrl is string
+        && data.scanImageDataUrl.size() <= 450000
+        && data.diagrams is list
+        && data.diagrams.size() <= 12
+        && (data.diagrams.size() == 0 || isValidDiagram(data.diagrams[0]))
+        && isValidScoreData(data.scoreData)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPracticeItem(data, itemId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'text',
+          'lessonId',
+          'lessonTitle',
+          'targetBpm',
+          'completedDate',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'text',
+          'lessonId',
+          'lessonTitle',
+          'targetBpm',
+          'completedDate',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == itemId
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.text is string
+        && data.text.size() >= 1
+        && data.text.size() <= 240
+        && data.lessonId is string
+        && data.lessonId.size() <= 128
+        && (data.lessonId == '' || isValidId(data.lessonId))
+        && data.lessonTitle is string
+        && data.lessonTitle.size() <= 160
+        && data.targetBpm is int
+        && data.targetBpm >= 0
+        && data.targetBpm <= 320
+        && data.completedDate is string
+        && data.completedDate.size() <= 10
+        && data.completedDate.matches('^(|\\d{4}-\\d{2}-\\d{2})$')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // Private user notebook preferences (strict owner isolation)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwnerUid(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwnerUid(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwnerUid(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'nextLessonNumber',
+          'defaultInstrument',
+          'seededSample',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(userId) && isOwnerUid(userId);
+    }
+
+    // Master editable practice list items (strict per-user isolation)
+    match /practiceItems/{itemId} {
+      allow get: if isValidId(itemId)
+        && isVerifiedUser()
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isVerifiedUser()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isValidId(itemId)
+        && isVerifiedUser()
+        && isValidPracticeItem(incoming(), itemId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(itemId)
+        && isVerifiedUser()
+        && isValidPracticeItem(incoming(), itemId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Daily tick-off toggle
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'completedDate',
+            'updatedAt'
+          ])
+          ||
+          // Action: Edit practice item text or target tempo
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'text',
+            'targetBpm',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isValidId(itemId)
+        && isVerifiedUser()
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // Music lessons collection (strict per-user isolation)
+    match /lessons/{lessonId} {
+      allow get: if isValidId(lessonId)
+        && isVerifiedUser()
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isVerifiedUser()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isValidId(lessonId)
+        && isVerifiedUser()
+        && isValidLesson(incoming(), lessonId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(lessonId)
+        && isVerifiedUser()
+        && isValidLesson(incoming(), lessonId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Rename or edit lesson metadata and dedicated practice notes
+          (
+            incoming().sequenceNumber == existing().sequenceNumber
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'instrument',
+              'summary',
+              'practiceNotes',
+              'searchText',
+              'updatedAt'
+            ])
+          )
+          ||
+          // Action: Sync page counts and site-wide search index
+          (
+            incoming().sequenceNumber == existing().sequenceNumber
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'summary',
+              'searchText',
+              'pageCount',
+              'sheetMusicCount',
+              'updatedAt'
+            ])
+          )
+          ||
+          // Action: Reorder lesson position in the notebook index
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'sequenceNumber',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isValidId(lessonId)
+        && isVerifiedUser()
+        && existing().ownerId == request.auth.uid;
+
+      // Lesson pages subcollection (Master Gate checks parent lesson ownership)
+      match /pages/{pageId} {
+        function parentLesson() {
+          return get(/databases/$(database)/documents/lessons/$(lessonId));
+        }
+
+        function isParentOwner() {
+          return exists(/databases/$(database)/documents/lessons/$(lessonId))
+            && parentLesson().data.ownerId == request.auth.uid;
+        }
+
+        allow get: if isValidId(lessonId)
+          && isValidId(pageId)
+          && isVerifiedUser()
+          && existing().ownerId == request.auth.uid
+          && isParentOwner();
+
+        allow list: if isValidId(lessonId)
+          && isVerifiedUser()
+          && existing().ownerId == request.auth.uid
+          && isParentOwner();
+
+        allow create: if isValidId(lessonId)
+          && isValidId(pageId)
+          && isVerifiedUser()
+          && isValidLessonPage(incoming(), lessonId, pageId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isParentOwner();
+
+        allow update: if isValidId(lessonId)
+          && isValidId(pageId)
+          && isVerifiedUser()
+          && isValidLessonPage(incoming(), lessonId, pageId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().lessonId == existing().lessonId
+          && incoming().pageType == existing().pageType
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isParentOwner()
+          && (
+            // Action: Edit page content, ink, scan, diagrams, or score
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'textContent',
+              'paperStyle',
+              'inkStrokes',
+              'scanImageDataUrl',
+              'diagrams',
+              'scoreData',
+              'updatedAt'
+            ])
+            ||
+            // Action: Reorder page number within lesson
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'pageNumber',
+              'updatedAt'
+            ])
+          );
+
+        allow delete: if isValidId(lessonId)
+          && isValidId(pageId)
+          && isVerifiedUser()
+          && existing().ownerId == request.auth.uid
+          && isParentOwner();
+      }
+    }
+  }
+}

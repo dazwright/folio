@@ -1,0 +1,323 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private notebook preferences and sequential lesson numbering counter for an authenticated musician.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the notebook owner."
+        },
+        "nextLessonNumber": {
+          "type": "integer",
+          "description": "Next sequential number used when naming a newly created lesson."
+        },
+        "defaultInstrument": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Default instrument label shown on new lessons."
+        },
+        "seededSample": {
+          "type": "boolean",
+          "description": "Tracks whether the user has initialized starter notebook content."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the user profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the user profile was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "nextLessonNumber",
+        "defaultInstrument",
+        "seededSample",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Lesson": {
+      "title": "Lesson",
+      "description": "A music lesson entry listed in the Folio Front Page Index, containing multiple pages of notes, scores, and dedicated practice notes.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique identifier for the lesson."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the lesson owner."
+        },
+        "sequenceNumber": {
+          "type": "integer",
+          "description": "Ordering index of the lesson in the Front Page Index, customizable via drag-and-drop."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Lesson display title, defaulted with date added (no automatic number) and editable by the user."
+        },
+        "instrument": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Optional instrument or subject focus for the lesson."
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 400,
+          "description": "Short text excerpt displayed in the front page index."
+        },
+        "practiceNotes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 8000,
+          "description": "Dedicated practice notes for the lesson that can be turned into master practice list items."
+        },
+        "searchText": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 12000,
+          "description": "Aggregated text index across all pages and practice notes in this lesson for fast site-wide search."
+        },
+        "pageCount": {
+          "type": "integer",
+          "description": "Number of pages inside the lesson."
+        },
+        "sheetMusicCount": {
+          "type": "integer",
+          "description": "Number of sheet music score pages inside the lesson."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the lesson was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the lesson was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "sequenceNumber",
+        "title",
+        "instrument",
+        "summary",
+        "searchText",
+        "pageCount",
+        "sheetMusicCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LessonPage": {
+      "title": "LessonPage",
+      "description": "A single page inside a music lesson supporting typed notes, Apple Pencil ink, scanned handwritten OCR with diagrams, or scanned sheet music.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique identifier for the page."
+        },
+        "lessonId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent lesson identifier."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the page owner."
+        },
+        "pageNumber": {
+          "type": "integer",
+          "description": "1-based ordering index of the page within the lesson."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Page title or heading."
+        },
+        "pageType": {
+          "type": "string",
+          "enum": ["typed", "pencil", "scanned_note", "sheet_music"],
+          "description": "Primary content modality of the lesson page."
+        },
+        "textContent": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60000,
+          "description": "Typed note text, interpreted Apple Pencil text, or OCR transcription."
+        },
+        "paperStyle": {
+          "type": "string",
+          "enum": ["blank", "lined", "grid", "staff"],
+          "description": "Paper background ruling for ink and note editing."
+        },
+        "inkStrokes": {
+          "type": "array",
+          "description": "Bounded list of vector Apple Pencil ink strokes (max 800 strokes)."
+        },
+        "scanImageDataUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 450000,
+          "description": "Compressed data URL preview of a scanned handwritten note or sheet music image."
+        },
+        "diagrams": {
+          "type": "array",
+          "description": "Bounded list of cropped diagram objects extracted from handwritten note scans (max 12 diagrams)."
+        },
+        "scoreData": {
+          "type": "object",
+          "description": "Structured editable digital sheet music metadata and ABC notation."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the page was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the page was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "lessonId",
+        "ownerId",
+        "pageNumber",
+        "title",
+        "pageType",
+        "textContent",
+        "paperStyle",
+        "inkStrokes",
+        "scanImageDataUrl",
+        "diagrams",
+        "scoreData",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PracticeItem": {
+      "title": "PracticeItem",
+      "description": "An editable item in the user's Front Page Master Practice List with daily tick-off tracking and optional target tempo.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique identifier for the practice item."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240,
+          "description": "Actionable practice task description."
+        },
+        "lessonId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "description": "Optional source lesson ID from which this practice item was extracted."
+        },
+        "lessonTitle": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160,
+          "description": "Optional source lesson title displayed alongside the item."
+        },
+        "targetBpm": {
+          "type": "integer",
+          "description": "Optional target metronome tempo in BPM (0 when unspecified)."
+        },
+        "completedDate": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 10,
+          "pattern": "^(|\\d{4}-\\d{2}-\\d{2})$",
+          "description": "Local ISO calendar date (YYYY-MM-DD) when the item was last ticked off for the day, or empty string."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the practice item was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the practice item was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "text",
+        "lessonId",
+        "lessonTitle",
+        "targetBpm",
+        "completedDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user notebook preferences and sequential lesson counter."
+    },
+    "/lessons/{lessonId}": {
+      "schema": { "$ref": "#/entities/Lesson" },
+      "description": "Top-level collection of music lessons owned by an authenticated user."
+    },
+    "/lessons/{lessonId}/pages/{pageId}": {
+      "schema": { "$ref": "#/entities/LessonPage" },
+      "description": "Ordered pages belonging to a specific music lesson."
+    },
+    "/practiceItems/{itemId}": {
+      "schema": { "$ref": "#/entities/PracticeItem" },
+      "description": "Master editable practice list items with daily tick-off status owned by an authenticated user."
+    }
+  }
+}
